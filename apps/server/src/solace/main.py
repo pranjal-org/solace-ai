@@ -1,23 +1,52 @@
-from fastapi import FastAPI
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from solace.api.threads import router as threads_router
 from solace.config import RuntimeMode, Settings, get_settings
+from solace.db.session import dispose_engine
 
 
 class HealthResponse(BaseModel):
+    """Response body for the liveness health check endpoint."""
+
     status: str
 
 
 class ConfigResponse(BaseModel):
+    """Non-secret runtime metadata returned to web and desktop clients."""
+
     runtime_mode: RuntimeMode
     provider: str
     model: str
     features: dict[str, bool]
 
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+    """Manage FastAPI startup and shutdown lifecycle hooks.
+
+    Disposes the global SQLAlchemy engine on shutdown so pooled database
+    connections close cleanly.
+    """
+    yield
+    await dispose_engine()
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
-    """Create and configure the FastAPI application."""
+    """Create and configure the FastAPI application.
+
+    Args:
+        settings: Optional settings override (used mainly in tests). Defaults
+            to the cached settings loaded from environment and root ``.env``.
+
+    Returns:
+        Configured ``FastAPI`` application instance.
+    """
     cfg = settings or get_settings()
 
     app = FastAPI(
@@ -25,6 +54,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version="0.1.0",
         docs_url="/docs" if cfg.runtime_mode == "local" else None,
         redoc_url="/redoc" if cfg.runtime_mode == "local" else None,
+        lifespan=lifespan,
     )
 
     app.add_middleware(
@@ -35,18 +65,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["*"],
     )
 
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(
+        _request: Request,
+        exc: Exception,
+    ) -> JSONResponse:
+        if cfg.runtime_mode == "hosted":
+            return JSONResponse(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                content={"detail": "Internal server error"},
+            )
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": str(exc) or "Internal server error"},
+        )
+
     @app.get("/api/health", response_model=HealthResponse, tags=["system"])
     async def health() -> HealthResponse:
+        """Return a simple liveness check confirming the server is running."""
         return HealthResponse(status="ok")
 
     @app.get("/api/config", response_model=ConfigResponse, tags=["system"])
     async def config() -> ConfigResponse:
+        """Return non-secret server configuration for client UI adaptation."""
         return ConfigResponse(
             runtime_mode=cfg.runtime_mode,
             provider="gemini",
             model=cfg.gemini_model,
             features=cfg.public_features,
         )
+
+    app.include_router(threads_router)
 
     return app
 

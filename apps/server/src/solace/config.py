@@ -32,17 +32,20 @@ class Settings(BaseSettings):
     server_port: int = 8000
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
-    database_url: str = "sqlite+aiosqlite:///./data/solace.db"
+    database_url: str = "postgresql+asyncpg://solace:solace@127.0.0.1:5432/solace"
+    test_database_url: str | None = None
 
     @field_validator("runtime_mode", mode="before")
     @classmethod
     def normalize_runtime_mode(cls, value: object) -> object:
+        """Trim and lowercase ``RUNTIME_MODE`` before validating allowed values."""
         if isinstance(value, str):
             return value.strip().lower()
         return value
 
     @property
     def cors_origin_list(self) -> list[str]:
+        """Parse comma-separated ``CORS_ORIGINS`` into a clean list of origins."""
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
     @property
@@ -53,5 +56,5 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    """Return cached settings instance."""
+    """Return the cached global ``Settings`` instance loaded from environment."""
     return Settings()

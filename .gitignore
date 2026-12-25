@@ -221,3 +221,23 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Node / Web frontend
+node_modules/
+apps/web/dist/
+apps/web/.env.local
+apps/web/.env.*.local
+
+# Keep example env template tracked
+!.env.example
+
+# SQLite databases & WAL files
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/
+
+# macOS
+.DS_Store

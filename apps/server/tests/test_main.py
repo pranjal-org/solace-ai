@@ -1,0 +1,50 @@
+from fastapi.testclient import TestClient
+
+from solace.config import Settings
+from solace.main import create_app
+
+
+def test_health_endpoint() -> None:
+    app = create_app(Settings(_env_file=None))
+    client = TestClient(app)
+
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+def test_config_endpoint_excludes_secrets() -> None:
+    app = create_app(
+        Settings(
+            _env_file=None,
+            runtime_mode="local",
+            gemini_api_key="super-secret-key",
+            gemini_model="gemini-3.1-flash-lite",
+        )
+    )
+    client = TestClient(app)
+
+    response = client.get("/api/config")
+    assert response.status_code == 200
+
+    body = response.json()
+    assert body == {
+        "runtime_mode": "local",
+        "provider": "gemini",
+        "model": "gemini-3.1-flash-lite",
+        "features": {},
+    }
+    assert "super-secret-key" not in response.text
+    assert "api_key" not in response.text.lower()
+
+
+def test_hosted_mode_disables_docs_and_reports_mode() -> None:
+    app = create_app(Settings(_env_file=None, runtime_mode="hosted"))
+    client = TestClient(app)
+
+    config_response = client.get("/api/config")
+    assert config_response.status_code == 200
+    assert config_response.json()["runtime_mode"] == "hosted"
+
+    assert client.get("/docs").status_code == 404
+    assert client.get("/redoc").status_code == 404

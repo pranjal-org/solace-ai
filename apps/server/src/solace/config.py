@@ -1,0 +1,57 @@
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Repo root is four levels above this file:
+# apps/server/src/solace/config.py -> repo root
+REPO_ROOT = Path(__file__).resolve().parents[4]
+ROOT_ENV_FILE = REPO_ROOT / ".env"
+
+RuntimeMode = Literal["local", "hosted"]
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables and root .env."""
+
+    model_config = SettingsConfigDict(
+        env_file=ROOT_ENV_FILE,
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    runtime_mode: RuntimeMode = "local"
+
+    gemini_api_key: str | None = None
+    gemini_model: str = "gemini-3.1-flash-lite"
+
+    server_host: str = "127.0.0.1"
+    server_port: int = 8000
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+
+    database_url: str = "sqlite+aiosqlite:///./data/solace.db"
+
+    @field_validator("runtime_mode", mode="before")
+    @classmethod
+    def normalize_runtime_mode(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def public_features(self) -> dict[str, bool]:
+        """Non-secret capability flags advertised to web and desktop clients."""
+        return {}
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached settings instance."""
+    return Settings()

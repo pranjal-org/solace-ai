@@ -1,32 +1,38 @@
-import { useEffect, useState } from "react";
-import {
-  API_BASE_URL,
-  type ConfigResponse,
-  getConfig,
-  getHealth,
-} from "./lib/api";
+import { useCallback, useEffect, useState } from "react";
+import { ChatHeader } from "./components/ChatHeader";
+import { Sidebar } from "./components/Sidebar";
+import { ThreadView } from "./components/ThreadView";
+import { useThreadMessages } from "./hooks/useThreadMessages";
+import { useThreads } from "./hooks/useThreads";
+import { type ConfigResponse, getConfig, getHealth } from "./lib/api";
 
 type ConnectionState =
   | { status: "loading" }
   | { status: "connected"; config: ConfigResponse }
   | { status: "error"; message: string };
 
+/** Root solace-ai workspace shell combining sidebar, header, and active thread view. */
 export function App() {
-  const [state, setState] = useState<ConnectionState>({ status: "loading" });
+  const [connection, setConnection] = useState<ConnectionState>({
+    status: "loading",
+  });
+  const [connectionAttempt, setConnectionAttempt] = useState(0);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    setConnection({ status: "loading" });
 
     async function checkBackend() {
       try {
-        await getHealth();
-        const config = await getConfig();
-        if (!cancelled) {
-          setState({ status: "connected", config });
+        await getHealth(controller.signal);
+        const config = await getConfig(controller.signal);
+        if (!controller.signal.aborted) {
+          setConnection({ status: "connected", config });
         }
       } catch (err) {
-        if (!cancelled) {
-          setState({
+        if (!controller.signal.aborted) {
+          setConnection({
             status: "error",
             message:
               err instanceof Error ? err.message : "Unable to reach backend.",
@@ -36,77 +42,69 @@ export function App() {
     }
 
     void checkBackend();
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
+  }, [connectionAttempt]);
+
+  const isConnected = connection.status === "connected";
+  const threadsState = useThreads(isConnected);
+  const messagesState = useThreadMessages(
+    threadsState.activeThreadId,
+    isConnected,
+  );
+
+  const handleRetryConnection = useCallback(() => {
+    setConnectionAttempt((attempt) => attempt + 1);
+  }, []);
+
+  const handleToggleSidebar = useCallback(() => {
+    setSidebarOpen((open) => !open);
   }, []);
 
   return (
-    <main className="flex min-h-screen items-center justify-center p-6">
-      <div className="w-full max-w-md rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
-        <div className="flex items-center justify-between">
-          <h1 className="text-xl font-semibold tracking-tight text-stone-900">
-            solace-ai
-          </h1>
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${
-              state.status === "connected"
-                ? "bg-emerald-50 text-emerald-700"
-                : state.status === "error"
-                  ? "bg-rose-50 text-rose-700"
-                  : "bg-stone-100 text-stone-600"
-            }`}
-          >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                state.status === "connected"
-                  ? "bg-emerald-500"
-                  : state.status === "error"
-                    ? "bg-rose-500"
-                    : "bg-stone-400"
-              }`}
-            />
-            {state.status === "connected"
-              ? "Connected"
-              : state.status === "error"
-                ? "Offline"
-                : "Checking"}
-          </span>
-        </div>
+    <div className="flex h-screen overflow-hidden bg-white text-stone-900">
+      <Sidebar
+        open={sidebarOpen}
+        connected={isConnected}
+        threads={threadsState.threads}
+        activeThreadId={threadsState.activeThreadId}
+        searchQuery={threadsState.searchQuery}
+        loading={threadsState.loading}
+        creating={threadsState.creating}
+        error={threadsState.error}
+        mutationError={threadsState.mutationError}
+        onSearchChange={threadsState.setSearchQuery}
+        onSelectThread={threadsState.selectThread}
+        onCreateThread={threadsState.createNewThread}
+        onRenameThread={threadsState.renameThread}
+        onDeleteThread={threadsState.removeThread}
+        onRetry={threadsState.refreshThreads}
+        onDismissMutationError={threadsState.dismissMutationError}
+      />
 
-        <p className="mt-2 text-sm text-stone-500">
-          Backend: <code className="text-stone-700">{API_BASE_URL}</code>
-        </p>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <ChatHeader
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={handleToggleSidebar}
+          activeThread={threadsState.activeThread}
+          connectionStatus={connection.status}
+          config={connection.status === "connected" ? connection.config : null}
+        />
 
-        {state.status === "connected" && (
-          <dl className="mt-5 grid grid-cols-2 gap-3 border-t border-stone-100 pt-4 text-sm">
-            <div>
-              <dt className="text-stone-400">Mode</dt>
-              <dd className="font-medium text-stone-800">
-                {state.config.runtime_mode}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-stone-400">Provider</dt>
-              <dd className="font-medium text-stone-800">
-                {state.config.provider}
-              </dd>
-            </div>
-            <div className="col-span-2">
-              <dt className="text-stone-400">Model</dt>
-              <dd className="font-mono text-xs font-medium text-stone-800">
-                {state.config.model}
-              </dd>
-            </div>
-          </dl>
-        )}
-
-        {state.status === "error" && (
-          <p className="mt-4 rounded-lg bg-rose-50 p-3 text-xs text-rose-700">
-            {state.message}
-          </p>
-        )}
+        <ThreadView
+          connectionStatus={connection.status}
+          connectionError={
+            connection.status === "error" ? connection.message : null
+          }
+          onRetryConnection={handleRetryConnection}
+          activeThread={threadsState.activeThread}
+          messages={messagesState.messages}
+          messagesLoading={messagesState.loading}
+          messagesError={messagesState.error}
+          onRetryMessages={messagesState.refreshMessages}
+          creatingThread={threadsState.creating}
+          onCreateThread={threadsState.createNewThread}
+        />
       </div>
-    </main>
+    </div>
   );
 }

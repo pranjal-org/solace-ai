@@ -6,21 +6,31 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from solace.db.models import MessageStatus
+from solace.db.models import MessageStatus, ToolCallStatus
 from solace.providers.base import (
+    ChatTurn,
     LLMProvider,
     ProviderError,
     TextDeltaEvent,
     ThinkingDeltaEvent,
+    ToolCallEvent,
+    ToolCallRequest,
+    ToolDefinition,
+    ToolResultItem,
     UsageEvent,
     UsageStats,
 )
 from solace.providers.pricing import estimate_cost_usd
+from solace.repositories import mcp as mcp_repo
 from solace.repositories import threads as threads_repo
 from solace.repositories.threads import PreparedTurn
+from solace.services.approvals import ApprovalRegistry
+from solace.services.mcp_manager import McpConnectionError, McpManager
 from solace.services.runs import RunRegistry
 
 _GENERIC_ERROR_DETAIL = "Failed to generate response"
+_DEFAULT_TOOL_RESULT_MAX_CHARS = 32_000
+_DENIED_TOOL_MESSAGE = "User denied permission to execute this tool."
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +39,14 @@ class ChatStreamItem:
 
     event: str
     data: dict[str, Any]
+
+
+def _truncate_tool_result(text: str, max_chars: int) -> str:
+    """Truncate oversized tool output while noting how many characters were omitted."""
+    if len(text) <= max_chars:
+        return text
+    omitted = len(text) - max_chars
+    return f"{text[:max_chars]}\n\n[truncated — {omitted} chars omitted]"
 
 
 async def _persist_final_message(
@@ -56,6 +74,25 @@ async def _persist_final_message(
         )
 
 
+async def _persist_tool_call_status(
+    session_factory: async_sessionmaker[AsyncSession],
+    tool_call_id: uuid.UUID,
+    *,
+    status: ToolCallStatus,
+    result: str | None = None,
+    error_detail: str | None = None,
+) -> None:
+    """Update a tool call audit record inside a short-lived DB session."""
+    async with session_factory() as session:
+        await mcp_repo.update_tool_call(
+            session,
+            tool_call_id,
+            status=status,
+            result=result,
+            error_detail=error_detail,
+        )
+
+
 async def stream_chat_turn(
     *,
     thread_id: uuid.UUID,
@@ -64,38 +101,51 @@ async def stream_chat_turn(
     run_registry: RunRegistry,
     session_factory: async_sessionmaker[AsyncSession],
     sanitize_errors: bool = False,
+    mcp_manager: McpManager | None = None,
+    approval_registry: ApprovalRegistry | None = None,
+    max_tool_iterations: int = 4,
+    tool_timeout_seconds: int = 30,
+    tool_result_max_chars: int = _DEFAULT_TOOL_RESULT_MAX_CHARS,
 ) -> AsyncGenerator[ChatStreamItem, None]:
-    """Orchestrate a streaming assistant turn with cancellation and persistence.
+    """Orchestrate a streaming assistant turn with optional MCP tool calling.
 
-    Registers the run for mid-stream cancellation, forwards normalized provider
-    events, calculates estimated cost from reported usage, and always persists
-    the terminal message state in a short-lived DB session (even on disconnect).
-
-    Args:
-        thread_id: Identifier of the parent conversation thread.
-        prepared: Inserted message IDs, history, and optional auto-title created
-            before streaming begins.
-        provider: Active ``LLMProvider`` instance.
-        run_registry: Registry tracking cancellable in-flight runs.
-        session_factory: Async session factory used for final persistence.
-        sanitize_errors: When ``True`` (e.g., ``hosted`` mode), replace raw
-            error messages with a generic failure detail.
-
-    Yields:
-        ``ChatStreamItem`` objects representing ``meta``, optional ``title``,
-        ``thinking_delta``, ``text_delta``, optional ``usage``, and terminal
-        ``done`` or ``error`` events.
+    Runs a bounded loop (up to ``max_tool_iterations`` rounds) forwarding
+    normalized provider events, pausing cleanly via ``ApprovalRegistry`` when
+    an unapproved tool call requires user consent, accumulating token usage
+    across all iterations, and always persisting final DB state (even on
+    disconnect or mid-approval cancellation).
     """
     run_id = uuid.uuid4()
     cancel_event = run_registry.register(run_id)
 
     text_parts: list[str] = []
     thinking_parts: list[str] = []
-    usage: UsageStats | None = None
+    total_input_tokens = 0
+    total_output_tokens = 0
+    total_thinking_tokens = 0
+    saw_usage = False
     estimated_cost: float | None = None
     final_status: MessageStatus = "complete"
     error_detail: str | None = None
+    pending_tool_call_id: uuid.UUID | None = None
+    active_approval_id: uuid.UUID | None = None
     finalized = False
+
+    # Snapshot active MCP tool definitions once for the turn.
+    active_tools_info = (
+        mcp_manager.list_active_tools() if mcp_manager is not None else []
+    )
+    tool_info_by_qualified = {t.qualified_name: t for t in active_tools_info}
+    tool_definitions = [
+        ToolDefinition(
+            name=t.qualified_name,
+            description=t.description,
+            parameters=t.input_schema,
+        )
+        for t in active_tools_info
+    ]
+
+    history: list[ChatTurn] = list(prepared.history)
 
     try:
         # 1. Emit initial metadata and optional auto-title immediately.
@@ -118,23 +168,308 @@ async def stream_chat_turn(
                 },
             )
 
-        # 2. Stream normalized events from the active LLM provider.
-        async for event in provider.stream_chat(prepared.history, cancel_event):
-            if isinstance(event, ThinkingDeltaEvent):
-                thinking_parts.append(event.text)
-                yield ChatStreamItem(event="thinking_delta", data={"delta": event.text})
-            elif isinstance(event, TextDeltaEvent):
-                text_parts.append(event.text)
-                yield ChatStreamItem(event="text_delta", data={"delta": event.text})
-            elif isinstance(event, UsageEvent):
-                usage = event.usage
+        # 2. Bounded agentic tool-calling loop.
+        for iteration in range(max(1, max_tool_iterations)):
+            iteration_tool_calls: list[ToolCallRequest] = []
+            iteration_text_parts: list[str] = []
+
+            async for event in provider.stream_chat(
+                history,
+                cancel_event,
+                tools=tool_definitions or None,
+            ):
+                if isinstance(event, ThinkingDeltaEvent):
+                    thinking_parts.append(event.text)
+                    yield ChatStreamItem(
+                        event="thinking_delta", data={"delta": event.text}
+                    )
+                elif isinstance(event, TextDeltaEvent):
+                    text_parts.append(event.text)
+                    iteration_text_parts.append(event.text)
+                    yield ChatStreamItem(
+                        event="text_delta", data={"delta": event.text}
+                    )
+                elif isinstance(event, ToolCallEvent):
+                    iteration_tool_calls.append(event.call)
+                elif isinstance(event, UsageEvent):
+                    saw_usage = True
+                    total_input_tokens += event.usage.input_tokens
+                    total_output_tokens += event.usage.output_tokens
+                    total_thinking_tokens += event.usage.thinking_tokens
+
+                if cancel_event.is_set():
+                    final_status = "cancelled"
+                    break
 
             if cancel_event.is_set():
                 final_status = "cancelled"
                 break
 
-        if cancel_event.is_set():
-            final_status = "cancelled"
+            # No tool calls requested — turn is complete.
+            if not iteration_tool_calls:
+                break
+
+            # Execute requested tool calls sequentially (predictable approval order).
+            tool_results: list[ToolResultItem] = []
+            for call in iteration_tool_calls:
+                if cancel_event.is_set():
+                    final_status = "cancelled"
+                    break
+
+                info = tool_info_by_qualified.get(call.name)
+                if info is None or mcp_manager is None:
+                    missing_msg = f"Tool '{call.name}' is unavailable or disconnected."
+                    async with session_factory() as session:
+                        tc_row = await mcp_repo.create_tool_call(
+                            session,
+                            message_id=prepared.assistant_message_id,
+                            mcp_server_id=None,
+                            server_name="unknown",
+                            tool_name=call.name,
+                            arguments=call.arguments,
+                            status="error",
+                        )
+                        await mcp_repo.update_tool_call(
+                            session,
+                            tc_row.id,
+                            status="error",
+                            error_detail=missing_msg,
+                        )
+                    yield ChatStreamItem(
+                        event="tool_call_completed",
+                        data={
+                            "tool_call_id": str(tc_row.id),
+                            "message_id": str(prepared.assistant_message_id),
+                            "status": "error",
+                            "result": None,
+                            "error_detail": missing_msg,
+                        },
+                    )
+                    tool_results.append(
+                        ToolResultItem(
+                            call_id=call.call_id,
+                            name=call.name,
+                            content=missing_msg,
+                            is_error=True,
+                        )
+                    )
+                    continue
+
+                # Check saved "Always allow" rule in a short-lived DB session.
+                async with session_factory() as session:
+                    auto_allowed = await mcp_repo.has_approval_rule(
+                        session,
+                        info.mcp_server_id,
+                        info.name,
+                    )
+                    tc_row = await mcp_repo.create_tool_call(
+                        session,
+                        message_id=prepared.assistant_message_id,
+                        mcp_server_id=info.mcp_server_id,
+                        server_name=info.server_name,
+                        tool_name=info.name,
+                        arguments=call.arguments,
+                        status="running" if auto_allowed else "pending_approval",
+                    )
+
+                pending_tool_call_id = tc_row.id
+                decision = "always" if auto_allowed else None
+
+                if not auto_allowed:
+                    if approval_registry is None:
+                        decision = "deny"
+                    else:
+                        approval_id = uuid.uuid4()
+                        active_approval_id = approval_id
+                        approval_registry.register(
+                            approval_id=approval_id,
+                            tool_call_id=tc_row.id,
+                            mcp_server_id=info.mcp_server_id,
+                            server_name=info.server_name,
+                            tool_name=info.name,
+                        )
+                        yield ChatStreamItem(
+                            event="tool_approval_required",
+                            data={
+                                "approval_id": str(approval_id),
+                                "tool_call_id": str(tc_row.id),
+                                "message_id": str(prepared.assistant_message_id),
+                                "mcp_server_id": str(info.mcp_server_id),
+                                "server_name": info.server_name,
+                                "tool_name": info.name,
+                                "arguments": call.arguments,
+                            },
+                        )
+                        try:
+                            decision = await approval_registry.wait(
+                                approval_id,
+                                cancel_event,
+                            )
+                        finally:
+                            approval_registry.unregister(approval_id)
+                            active_approval_id = None
+
+                if decision == "cancelled" or cancel_event.is_set():
+                    await _persist_tool_call_status(
+                        session_factory,
+                        tc_row.id,
+                        status="cancelled",
+                    )
+                    pending_tool_call_id = None
+                    yield ChatStreamItem(
+                        event="tool_call_completed",
+                        data={
+                            "tool_call_id": str(tc_row.id),
+                            "message_id": str(prepared.assistant_message_id),
+                            "status": "cancelled",
+                            "result": None,
+                            "error_detail": None,
+                        },
+                    )
+                    final_status = "cancelled"
+                    break
+
+                if decision == "deny":
+                    await _persist_tool_call_status(
+                        session_factory,
+                        tc_row.id,
+                        status="denied",
+                    )
+                    pending_tool_call_id = None
+                    yield ChatStreamItem(
+                        event="tool_call_completed",
+                        data={
+                            "tool_call_id": str(tc_row.id),
+                            "message_id": str(prepared.assistant_message_id),
+                            "status": "denied",
+                            "result": None,
+                            "error_detail": None,
+                        },
+                    )
+                    tool_results.append(
+                        ToolResultItem(
+                            call_id=call.call_id,
+                            name=call.name,
+                            content=_DENIED_TOOL_MESSAGE,
+                            is_error=True,
+                        )
+                    )
+                    continue
+
+                # Approved (allow_once or always): mark running and execute.
+                if not auto_allowed:
+                    await _persist_tool_call_status(
+                        session_factory,
+                        tc_row.id,
+                        status="running",
+                    )
+                yield ChatStreamItem(
+                    event="tool_call_started",
+                    data={
+                        "tool_call_id": str(tc_row.id),
+                        "message_id": str(prepared.assistant_message_id),
+                        "server_name": info.server_name,
+                        "tool_name": info.name,
+                        "arguments": call.arguments,
+                    },
+                )
+
+                try:
+                    exec_result = await mcp_manager.call_tool(
+                        call.name,
+                        call.arguments,
+                        timeout_seconds=tool_timeout_seconds,
+                    )
+                    truncated_text = _truncate_tool_result(
+                        exec_result.text, tool_result_max_chars
+                    )
+                    tc_status: ToolCallStatus = (
+                        "error" if exec_result.is_error else "complete"
+                    )
+                    err_text = truncated_text if exec_result.is_error else None
+                    out_text = None if exec_result.is_error else truncated_text
+                    await _persist_tool_call_status(
+                        session_factory,
+                        tc_row.id,
+                        status=tc_status,
+                        result=out_text,
+                        error_detail=err_text,
+                    )
+                    pending_tool_call_id = None
+                    yield ChatStreamItem(
+                        event="tool_call_completed",
+                        data={
+                            "tool_call_id": str(tc_row.id),
+                            "message_id": str(prepared.assistant_message_id),
+                            "status": tc_status,
+                            "result": out_text,
+                            "error_detail": err_text,
+                        },
+                    )
+                    tool_results.append(
+                        ToolResultItem(
+                            call_id=call.call_id,
+                            name=call.name,
+                            content=truncated_text,
+                            is_error=exec_result.is_error,
+                        )
+                    )
+                except McpConnectionError as exc:
+                    err_msg = _GENERIC_ERROR_DETAIL if sanitize_errors else str(exc)
+                    await _persist_tool_call_status(
+                        session_factory,
+                        tc_row.id,
+                        status="error",
+                        error_detail=err_msg,
+                    )
+                    pending_tool_call_id = None
+                    yield ChatStreamItem(
+                        event="tool_call_completed",
+                        data={
+                            "tool_call_id": str(tc_row.id),
+                            "message_id": str(prepared.assistant_message_id),
+                            "status": "error",
+                            "result": None,
+                            "error_detail": err_msg,
+                        },
+                    )
+                    tool_results.append(
+                        ToolResultItem(
+                            call_id=call.call_id,
+                            name=call.name,
+                            content=err_msg,
+                            is_error=True,
+                        )
+                    )
+
+            if final_status == "cancelled":
+                break
+
+            # Append model tool_calls turn + user tool_results turn for next round.
+            history.append(
+                ChatTurn(
+                    role="assistant",
+                    content="".join(iteration_text_parts),
+                    tool_calls=tuple(iteration_tool_calls),
+                )
+            )
+            history.append(
+                ChatTurn(
+                    role="user",
+                    tool_results=tuple(tool_results),
+                )
+            )
+
+            # Cap consecutive tool rounds cleanly per configuration.
+            if iteration + 1 >= max(1, max_tool_iterations):
+                cap_note = (
+                    f"\n\n[Stopped after reaching maximum tool call iterations "
+                    f"({max_tool_iterations}).]"
+                )
+                text_parts.append(cap_note)
+                yield ChatStreamItem(event="text_delta", data={"delta": cap_note})
+                break
+
     except asyncio.CancelledError:
         final_status = "cancelled"
         raise
@@ -150,6 +485,26 @@ async def stream_chat_turn(
         )
     finally:
         run_registry.unregister(run_id)
+        if active_approval_id is not None and approval_registry is not None:
+            approval_registry.unregister(active_approval_id)
+        if pending_tool_call_id is not None:
+            await asyncio.shield(
+                _persist_tool_call_status(
+                    session_factory,
+                    pending_tool_call_id,
+                    status="cancelled",
+                )
+            )
+
+        usage: UsageStats | None = (
+            UsageStats(
+                input_tokens=total_input_tokens,
+                output_tokens=total_output_tokens,
+                thinking_tokens=total_thinking_tokens,
+            )
+            if saw_usage
+            else None
+        )
         if usage is not None:
             estimated_cost = estimate_cost_usd(
                 provider.model,
@@ -175,14 +530,17 @@ async def stream_chat_turn(
 
     # 3. Emit terminal usage and completion/error events after persistence succeeds.
     if finalized:
-        if usage is not None and final_status != "error":
+        if saw_usage and final_status != "error":
+            total_tokens = (
+                total_input_tokens + total_output_tokens + total_thinking_tokens
+            )
             yield ChatStreamItem(
                 event="usage",
                 data={
-                    "input_tokens": usage.input_tokens,
-                    "output_tokens": usage.output_tokens,
-                    "thinking_tokens": usage.thinking_tokens,
-                    "total_tokens": usage.total_tokens,
+                    "input_tokens": total_input_tokens,
+                    "output_tokens": total_output_tokens,
+                    "thinking_tokens": total_thinking_tokens,
+                    "total_tokens": total_tokens,
                     "estimated_cost_usd": estimated_cost,
                 },
             )

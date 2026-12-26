@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from solace.db.models import TITLE_MAX_LENGTH, MessageStatus
+from solace.schemas.mcp import ToolCallResponse
 
 MAX_MESSAGE_CONTENT_LENGTH = 5000
 
@@ -75,6 +76,7 @@ class MessageResponse(BaseModel):
     output_tokens: int | None = None
     thinking_tokens: int | None = None
     estimated_cost_usd: float | None = None
+    tool_calls: list[ToolCallResponse] = Field(default_factory=list)
     created_at: datetime
 
 

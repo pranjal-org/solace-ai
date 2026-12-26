@@ -15,6 +15,7 @@ from solace.db.models import (
     Thread,
 )
 from solace.providers.base import ChatTurn
+from solace.repositories import mcp as mcp_repo
 from solace.schemas.threads import (
     MessageListResponse,
     MessageResponse,
@@ -227,8 +228,16 @@ async def list_thread_messages(
         .offset(offset)
     )
     messages = (await session.execute(stmt)).scalars().all()
+    tool_calls_by_msg = await mcp_repo.list_tool_calls_for_messages(
+        session, [msg.id for msg in messages]
+    )
+    items: list[MessageResponse] = []
+    for msg in messages:
+        response = MessageResponse.model_validate(msg)
+        response.tool_calls = tool_calls_by_msg.get(msg.id, [])
+        items.append(response)
     return MessageListResponse(
-        items=[MessageResponse.model_validate(msg) for msg in messages],
+        items=items,
         total=total,
         limit=limit,
         offset=offset,

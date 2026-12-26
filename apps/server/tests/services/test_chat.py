@@ -10,6 +10,7 @@ from solace.providers.base import (
     StreamEvent,
     TextDeltaEvent,
     ThinkingDeltaEvent,
+    ToolDefinition,
     UsageEvent,
     UsageStats,
 )
@@ -35,6 +36,7 @@ class _StubProvider(LLMProvider):
         self,
         messages: Sequence[ChatTurn],
         cancel_event: asyncio.Event,
+        tools: Sequence[ToolDefinition] | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
         for event in self._events:
             if cancel_event.is_set():

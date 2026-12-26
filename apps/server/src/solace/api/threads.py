@@ -20,7 +20,9 @@ from solace.schemas.threads import (
     ThreadResponse,
     ThreadUsageResponse,
 )
+from solace.services.approvals import ApprovalRegistry, get_approval_registry
 from solace.services.chat import stream_chat_turn
+from solace.services.mcp_manager import McpManager, get_mcp_manager
 from solace.services.runs import RunRegistry, get_run_registry
 
 router = APIRouter(prefix="/api/threads", tags=["threads"])
@@ -192,6 +194,8 @@ async def stream_thread_message(
     http_request: Request,
     provider: LLMProvider = Depends(get_llm_provider),
     run_registry: RunRegistry = Depends(get_run_registry),
+    approval_registry: ApprovalRegistry = Depends(get_approval_registry),
+    mcp_manager: McpManager = Depends(get_mcp_manager),
     session_factory: async_sessionmaker[AsyncSession] = Depends(
         get_db_session_factory
     ),
@@ -242,6 +246,10 @@ async def stream_thread_message(
             run_registry=run_registry,
             session_factory=session_factory,
             sanitize_errors=cfg.runtime_mode == "hosted",
+            mcp_manager=mcp_manager if cfg.local_mcp_enabled else None,
+            approval_registry=approval_registry if cfg.local_mcp_enabled else None,
+            max_tool_iterations=cfg.mcp_max_tool_iterations,
+            tool_timeout_seconds=cfg.mcp_tool_timeout_seconds,
         ):
             yield format_sse_event(item.event, item.data)
 

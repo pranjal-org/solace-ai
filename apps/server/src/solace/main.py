@@ -6,11 +6,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from solace.api.approvals import router as approvals_router
 from solace.api.mcp import router as mcp_router
 from solace.api.runs import router as runs_router
 from solace.api.threads import router as threads_router
 from solace.config import RuntimeMode, Settings, get_settings
 from solace.db.session import dispose_engine
+from solace.services.approvals import ApprovalRegistry
 from solace.services.mcp_manager import McpManager
 from solace.services.runs import RunRegistry
 
@@ -70,6 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = cfg
     app.state.run_registry = RunRegistry()
+    app.state.approval_registry = ApprovalRegistry()
     app.state.mcp_manager = McpManager(
         default_timeout_seconds=cfg.mcp_tool_timeout_seconds
     )
@@ -127,6 +130,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(threads_router)
     app.include_router(runs_router)
     app.include_router(mcp_router)
+    app.include_router(approvals_router)
 
     return app
 

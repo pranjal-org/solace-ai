@@ -10,6 +10,10 @@ from solace.providers.base import (
     ProviderError,
     TextDeltaEvent,
     ThinkingDeltaEvent,
+    ToolCallEvent,
+    ToolCallRequest,
+    ToolDefinition,
+    ToolResultItem,
     UsageEvent,
 )
 from solace.providers.gemini import GeminiProvider
@@ -137,3 +141,93 @@ async def test_gemini_provider_wraps_sdk_error_in_provider_error() -> None:
             asyncio.Event(),
         ):
             pass
+
+
+async def test_gemini_provider_tool_declarations_and_thought_signature() -> None:
+    sig = b"gemini3-sig-bytes"
+    chunks = [
+        _make_chunk(
+            [
+                SimpleNamespace(
+                    text=None,
+                    thought=False,
+                    thought_signature=sig,
+                    function_call=SimpleNamespace(
+                        id="call_1",
+                        name="mcp__echo__echo",
+                        args={"text": "hello"},
+                    ),
+                )
+            ]
+        )
+    ]
+    fake_client = _FakeClient(chunks)
+    provider = GeminiProvider(api_key="test-key", client=fake_client)
+
+    tools = [
+        ToolDefinition(
+            name="mcp__echo__echo",
+            description="Echo text back",
+            parameters={
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+                "required": ["text"],
+            },
+        )
+    ]
+    history = [
+        ChatTurn(role="user", content="Echo hello"),
+        ChatTurn(
+            role="assistant",
+            tool_calls=(
+                ToolCallRequest(
+                    call_id="prev_1",
+                    name="mcp__echo__echo",
+                    arguments={"text": "prev"},
+                    thought_signature=sig,
+                ),
+            ),
+        ),
+        ChatTurn(
+            role="user",
+            tool_results=(
+                ToolResultItem(
+                    call_id="prev_1",
+                    name="mcp__echo__echo",
+                    content="prev",
+                    is_error=False,
+                ),
+            ),
+        ),
+    ]
+
+    events = [
+        event
+        async for event in provider.stream_chat(history, asyncio.Event(), tools=tools)
+    ]
+    assert events == [
+        ToolCallEvent(
+            call=ToolCallRequest(
+                call_id="call_1",
+                name="mcp__echo__echo",
+                arguments={"text": "hello"},
+                thought_signature=sig,
+            )
+        )
+    ]
+
+    assert fake_client.models.last_call is not None
+    cfg = fake_client.models.last_call["config"]
+    decls = cfg.tools[0].function_declarations
+    assert len(decls) == 1
+    assert decls[0].name == "mcp__echo__echo"
+    assert "$schema" not in decls[0].parameters_json_schema
+
+    sent_contents = fake_client.models.last_call["contents"]
+    assert sent_contents[1].role == "model"
+    assert sent_contents[1].parts[0].thought_signature == sig
+    assert sent_contents[1].parts[0].function_call.name == "mcp__echo__echo"
+    assert sent_contents[2].role == "user"
+    assert sent_contents[2].parts[0].function_response.name == "mcp__echo__echo"
+    assert sent_contents[2].parts[0].function_response.response == {"result": "prev"}

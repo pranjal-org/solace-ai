@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ChatHeader } from "./components/ChatHeader";
 import { Sidebar } from "./components/Sidebar";
 import { ThreadView } from "./components/ThreadView";
+import { useChatStream } from "./hooks/useChatStream";
 import { useThreadMessages } from "./hooks/useThreadMessages";
 import { useThreads } from "./hooks/useThreads";
 import { type ConfigResponse, getConfig, getHealth } from "./lib/api";
@@ -11,7 +12,7 @@ type ConnectionState =
   | { status: "connected"; config: ConfigResponse }
   | { status: "error"; message: string };
 
-/** Root solace-ai workspace shell combining sidebar, header, and active thread view. */
+/** Root solace-ai workspace shell combining sidebar, header, and streaming thread view. */
 export function App() {
   const [connection, setConnection] = useState<ConnectionState>({
     status: "loading",
@@ -51,6 +52,17 @@ export function App() {
     threadsState.activeThreadId,
     isConnected,
   );
+  const streamState = useChatStream({
+    activeThreadId: threadsState.activeThreadId,
+    connected: isConnected,
+    createNewThread: threadsState.createNewThread,
+    applyAutoTitle: threadsState.applyAutoTitle,
+    touchThread: threadsState.touchThread,
+    appendMessages: messagesState.appendMessages,
+    updateMessage: messagesState.updateMessage,
+    removeMessages: messagesState.removeMessages,
+    skipNextFetchFor: messagesState.skipNextFetchFor,
+  });
 
   const handleRetryConnection = useCallback(() => {
     setConnectionAttempt((attempt) => attempt + 1);
@@ -102,7 +114,16 @@ export function App() {
           messagesError={messagesState.error}
           onRetryMessages={messagesState.refreshMessages}
           creatingThread={threadsState.creating}
-          onCreateThread={threadsState.createNewThread}
+          isStreaming={streamState.isStreaming}
+          isStopping={streamState.isStopping}
+          streamingMessageId={streamState.streamingMessageId}
+          streamError={streamState.streamError}
+          errorByMessageId={streamState.errorByMessageId}
+          restoredDraft={streamState.restoredDraft}
+          onSendMessage={streamState.sendMessage}
+          onStopStream={streamState.stopStream}
+          onDismissStreamError={streamState.dismissStreamError}
+          onClearRestoredDraft={streamState.clearRestoredDraft}
         />
       </div>
     </div>

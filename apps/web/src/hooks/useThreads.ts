@@ -37,6 +37,12 @@ function toErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+/** Options accepted when creating a new thread. */
+export interface CreateThreadOptions {
+  /** Invoked synchronously before switching `activeThreadId` to the created thread. */
+  onBeforeSelect?: (thread: Thread) => void;
+}
+
 /** Return shape of the `useThreads` sidebar state hook. */
 export interface UseThreadsResult {
   threads: Thread[];
@@ -49,9 +55,11 @@ export interface UseThreadsResult {
   mutationError: string | null;
   setSearchQuery: (value: string) => void;
   selectThread: (threadId: string | null) => void;
-  createNewThread: () => Promise<Thread | null>;
+  createNewThread: (options?: CreateThreadOptions) => Promise<Thread | null>;
   renameThread: (threadId: string, title: string) => Promise<boolean>;
   removeThread: (threadId: string) => Promise<boolean>;
+  applyAutoTitle: (threadId: string, title: string) => void;
+  touchThread: (threadId: string) => void;
   refreshThreads: () => void;
   dismissMutationError: () => void;
 }
@@ -165,25 +173,29 @@ export function useThreads(enabled: boolean): UseThreadsResult {
     setMutationError(null);
   }, []);
 
-  const createNewThread = useCallback(async (): Promise<Thread | null> => {
-    setCreating(true);
-    setMutationError(null);
-    try {
-      const created = await createThread();
-      setThreads((prev) => [
-        created,
-        ...prev.filter((t) => t.id !== created.id),
-      ]);
-      setActiveThreadId(created.id);
-      setActiveThreadFallback(created);
-      return created;
-    } catch (err) {
-      setMutationError(toErrorMessage(err, "Unable to create thread."));
-      return null;
-    } finally {
-      setCreating(false);
-    }
-  }, []);
+  const createNewThread = useCallback(
+    async (options?: CreateThreadOptions): Promise<Thread | null> => {
+      setCreating(true);
+      setMutationError(null);
+      try {
+        const created = await createThread();
+        options?.onBeforeSelect?.(created);
+        setThreads((prev) => [
+          created,
+          ...prev.filter((t) => t.id !== created.id),
+        ]);
+        setActiveThreadId(created.id);
+        setActiveThreadFallback(created);
+        return created;
+      } catch (err) {
+        setMutationError(toErrorMessage(err, "Unable to create thread."));
+        return null;
+      } finally {
+        setCreating(false);
+      }
+    },
+    [],
+  );
 
   const renameThread = useCallback(
     async (threadId: string, title: string): Promise<boolean> => {
@@ -233,6 +245,40 @@ export function useThreads(enabled: boolean): UseThreadsResult {
     [activeThreadId],
   );
 
+  const bumpThread = useCallback(
+    (threadId: string, patch: Partial<Thread>) => {
+      const now = new Date().toISOString();
+      setThreads((prev) => {
+        const existing = prev.find((t) => t.id === threadId);
+        if (!existing) {
+          return prev;
+        }
+        const updated: Thread = { ...existing, ...patch, updated_at: now };
+        return [updated, ...prev.filter((t) => t.id !== threadId)];
+      });
+      setActiveThreadFallback((prev) =>
+        prev && prev.id === threadId
+          ? { ...prev, ...patch, updated_at: now }
+          : prev,
+      );
+    },
+    [],
+  );
+
+  const applyAutoTitle = useCallback(
+    (threadId: string, title: string) => {
+      bumpThread(threadId, { title, title_is_auto: true });
+    },
+    [bumpThread],
+  );
+
+  const touchThread = useCallback(
+    (threadId: string) => {
+      bumpThread(threadId, {});
+    },
+    [bumpThread],
+  );
+
   const refreshThreads = useCallback(() => {
     setReloadToken((token) => token + 1);
   }, []);
@@ -255,6 +301,8 @@ export function useThreads(enabled: boolean): UseThreadsResult {
     createNewThread,
     renameThread,
     removeThread,
+    applyAutoTitle,
+    touchThread,
     refreshThreads,
     dismissMutationError,
   };

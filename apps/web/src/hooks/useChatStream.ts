@@ -1,0 +1,400 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type Message,
+  type Thread,
+  cancelRun,
+  streamThreadMessage,
+} from "../lib/api";
+import type { CreateThreadOptions } from "./useThreads";
+
+/** Draft text restored into the composer after a pre-stream send failure. */
+export interface RestoredDraft {
+  token: number;
+  text: string;
+}
+
+/** Dependencies required by `useChatStream` to coordinate threads and messages. */
+export interface UseChatStreamOptions {
+  activeThreadId: string | null;
+  connected: boolean;
+  createNewThread: (options?: CreateThreadOptions) => Promise<Thread | null>;
+  applyAutoTitle: (threadId: string, title: string) => void;
+  touchThread: (threadId: string) => void;
+  appendMessages: (items: Message[]) => void;
+  updateMessage: (
+    messageId: string,
+    updater: (message: Message) => Message,
+  ) => void;
+  removeMessages: (messageIds: string[]) => void;
+  skipNextFetchFor: (threadId: string) => void;
+}
+
+/** Return shape of the `useChatStream` hook. */
+export interface UseChatStreamResult {
+  isStreaming: boolean;
+  isStopping: boolean;
+  streamingMessageId: string | null;
+  streamError: string | null;
+  errorByMessageId: Record<string, string>;
+  restoredDraft: RestoredDraft | null;
+  sendMessage: (content: string) => Promise<boolean>;
+  stopStream: () => Promise<void>;
+  dismissStreamError: () => void;
+  clearRestoredDraft: () => void;
+}
+
+function createTempId(prefix: string): string {
+  const unique =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `temp-${prefix}-${unique}`;
+}
+
+function toErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) {
+    return err.message;
+  }
+  return fallback;
+}
+
+/**
+ * Manage the lifecycle of a live SSE assistant turn, including optimistic
+ * message insertion, auto-create on first send, Thinking/text delta streaming,
+ * auto-title propagation, pre-stream rollback, and cancellation.
+ */
+export function useChatStream({
+  activeThreadId,
+  connected,
+  createNewThread,
+  applyAutoTitle,
+  touchThread,
+  appendMessages,
+  updateMessage,
+  removeMessages,
+  skipNextFetchFor,
+}: UseChatStreamOptions): UseChatStreamResult {
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [isStopping, setIsStopping] = useState(false);
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(
+    null,
+  );
+  const [streamError, setStreamError] = useState<string | null>(null);
+  const [errorByMessageId, setErrorByMessageId] = useState<
+    Record<string, string>
+  >({});
+  const [restoredDraft, setRestoredDraft] = useState<RestoredDraft | null>(
+    null,
+  );
+
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const activeRunIdRef = useRef<string | null>(null);
+  const streamThreadIdRef = useRef<string | null>(null);
+  const stopRequestedRef = useRef(false);
+  const draftTokenRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  const cancelAndAbortActiveStream = useCallback(() => {
+    const runId = activeRunIdRef.current;
+    const controller = abortControllerRef.current;
+
+    if (!controller && !runId) {
+      return;
+    }
+
+    stopRequestedRef.current = true;
+    activeRunIdRef.current = null;
+    streamThreadIdRef.current = null;
+    abortControllerRef.current = null;
+
+    if (runId) {
+      // Best-effort cancel so the backend stops generating instead of waiting on disconnect.
+      void cancelRun(runId).catch(() => {});
+    }
+    controller?.abort();
+
+    if (isMountedRef.current) {
+      setIsStreaming(false);
+      setIsStopping(false);
+      setStreamingMessageId(null);
+    }
+  }, []);
+
+  // Cancel and abort the in-flight stream whenever the user switches to a different thread.
+  useEffect(() => {
+    if (
+      abortControllerRef.current &&
+      streamThreadIdRef.current !== activeThreadId
+    ) {
+      cancelAndAbortActiveStream();
+    }
+    setStreamError(null);
+  }, [activeThreadId, cancelAndAbortActiveStream]);
+
+  // Ensure active streams are cancelled and aborted if the workspace unmounts.
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      cancelAndAbortActiveStream();
+    };
+  }, [cancelAndAbortActiveStream]);
+
+  const stopStream = useCallback(async () => {
+    if (!abortControllerRef.current) {
+      return;
+    }
+    stopRequestedRef.current = true;
+    setIsStopping(true);
+
+    const runId = activeRunIdRef.current;
+    if (!runId) {
+      // Meta hasn't arrived yet; sendMessage will issue cancel as soon as it does.
+      return;
+    }
+
+    try {
+      await cancelRun(runId);
+    } catch {
+      // Stream may have already completed concurrently (404); ignore quietly.
+    }
+  }, []);
+
+  const sendMessage = useCallback(
+    async (rawContent: string): Promise<boolean> => {
+      const content = rawContent.trim();
+      if (!content || !connected || abortControllerRef.current) {
+        return false;
+      }
+
+      setStreamError(null);
+      stopRequestedRef.current = false;
+
+      let targetThreadId = activeThreadId;
+      if (!targetThreadId) {
+        const created = await createNewThread({
+          onBeforeSelect: (thread) => {
+            // Set refs synchronously before activeThreadId changes so effects
+            // neither re-fetch messages nor abort this brand-new stream.
+            streamThreadIdRef.current = thread.id;
+            skipNextFetchFor(thread.id);
+          },
+        });
+        if (!created) {
+          draftTokenRef.current += 1;
+          setRestoredDraft({ token: draftTokenRef.current, text: rawContent });
+          return false;
+        }
+        targetThreadId = created.id;
+      } else {
+        streamThreadIdRef.current = targetThreadId;
+      }
+
+      const now = new Date().toISOString();
+      let userMsgId = createTempId("user");
+      let assistantMsgId = createTempId("assistant");
+      let metaReceived = false;
+      let sawErrorEvent = false;
+
+      const optimisticUser: Message = {
+        id: userMsgId,
+        thread_id: targetThreadId,
+        role: "user",
+        content,
+        thinking: null,
+        status: "complete",
+        model: null,
+        input_tokens: null,
+        output_tokens: null,
+        thinking_tokens: null,
+        estimated_cost_usd: null,
+        created_at: now,
+      };
+
+      const optimisticAssistant: Message = {
+        id: assistantMsgId,
+        thread_id: targetThreadId,
+        role: "assistant",
+        content: "",
+        thinking: null,
+        status: "streaming",
+        model: null,
+        input_tokens: null,
+        output_tokens: null,
+        thinking_tokens: null,
+        estimated_cost_usd: null,
+        created_at: now,
+      };
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      activeRunIdRef.current = null;
+
+      appendMessages([optimisticUser, optimisticAssistant]);
+      touchThread(targetThreadId);
+      setIsStreaming(true);
+      setIsStopping(false);
+      setStreamingMessageId(assistantMsgId);
+
+      try {
+        await streamThreadMessage(targetThreadId, content, {
+          signal: controller.signal,
+          onEvent: (event) => {
+            if (controller.signal.aborted) {
+              return;
+            }
+
+            switch (event.event) {
+              case "meta": {
+                metaReceived = true;
+                activeRunIdRef.current = event.data.run_id;
+
+                const prevUserId = userMsgId;
+                const prevAssistantId = assistantMsgId;
+                userMsgId = event.data.user_message_id;
+                assistantMsgId = event.data.assistant_message_id;
+
+                updateMessage(prevUserId, (msg) => ({
+                  ...msg,
+                  id: userMsgId,
+                }));
+                updateMessage(prevAssistantId, (msg) => ({
+                  ...msg,
+                  id: assistantMsgId,
+                  model: event.data.model,
+                }));
+                setStreamingMessageId(assistantMsgId);
+
+                if (stopRequestedRef.current) {
+                  void cancelRun(event.data.run_id).catch(() => {});
+                }
+                break;
+              }
+              case "title": {
+                applyAutoTitle(event.data.thread_id, event.data.title);
+                break;
+              }
+              case "thinking_delta": {
+                const targetId = assistantMsgId;
+                updateMessage(targetId, (msg) => ({
+                  ...msg,
+                  thinking: (msg.thinking ?? "") + event.data.delta,
+                }));
+                break;
+              }
+              case "text_delta": {
+                const targetId = assistantMsgId;
+                updateMessage(targetId, (msg) => ({
+                  ...msg,
+                  content: msg.content + event.data.delta,
+                }));
+                break;
+              }
+              case "usage": {
+                const targetId = assistantMsgId;
+                updateMessage(targetId, (msg) => ({
+                  ...msg,
+                  input_tokens: event.data.input_tokens,
+                  output_tokens: event.data.output_tokens,
+                  thinking_tokens: event.data.thinking_tokens,
+                  estimated_cost_usd: event.data.estimated_cost_usd,
+                }));
+                break;
+              }
+              case "done": {
+                const targetId = assistantMsgId;
+                updateMessage(targetId, (msg) => ({
+                  ...msg,
+                  status: event.data.status,
+                }));
+                break;
+              }
+              case "error": {
+                sawErrorEvent = true;
+                const targetId = assistantMsgId;
+                updateMessage(targetId, (msg) => ({
+                  ...msg,
+                  status: "error",
+                }));
+                setErrorByMessageId((prev) => ({
+                  ...prev,
+                  [targetId]: event.data.detail,
+                }));
+                setStreamError(event.data.detail);
+                break;
+              }
+            }
+          },
+        });
+        return true;
+      } catch (err) {
+        if (controller.signal.aborted) {
+          return false;
+        }
+
+        const detail = toErrorMessage(err, "Failed to generate response.");
+        if (!metaReceived) {
+          // Pre-stream failure (e.g., 503 missing API key): roll back draft rows and restore input.
+          removeMessages([userMsgId, assistantMsgId]);
+          draftTokenRef.current += 1;
+          setRestoredDraft({ token: draftTokenRef.current, text: rawContent });
+        } else if (!sawErrorEvent) {
+          updateMessage(assistantMsgId, (msg) => ({
+            ...msg,
+            status: "error",
+          }));
+          setErrorByMessageId((prev) => ({
+            ...prev,
+            [assistantMsgId]: detail,
+          }));
+        }
+        setStreamError(detail);
+        return false;
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+          activeRunIdRef.current = null;
+          streamThreadIdRef.current = null;
+          stopRequestedRef.current = false;
+        }
+        if (isMountedRef.current && !controller.signal.aborted) {
+          setIsStreaming(false);
+          setIsStopping(false);
+          setStreamingMessageId(null);
+        }
+      }
+    },
+    [
+      activeThreadId,
+      connected,
+      createNewThread,
+      skipNextFetchFor,
+      appendMessages,
+      touchThread,
+      updateMessage,
+      applyAutoTitle,
+      removeMessages,
+    ],
+  );
+
+  const dismissStreamError = useCallback(() => {
+    setStreamError(null);
+  }, []);
+
+  const clearRestoredDraft = useCallback(() => {
+    setRestoredDraft(null);
+  }, []);
+
+  return {
+    isStreaming,
+    isStopping,
+    streamingMessageId,
+    streamError,
+    errorByMessageId,
+    restoredDraft,
+    sendMessage,
+    stopStream,
+    dismissStreamError,
+    clearRestoredDraft,
+  };
+}

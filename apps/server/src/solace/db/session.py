@@ -54,6 +54,15 @@ async def dispose_engine() -> None:
     _session_factory = None
 
 
+def get_db_session_factory() -> async_sessionmaker[AsyncSession]:
+    """Return the global async session factory for FastAPI dependencies.
+
+    Useful for streaming endpoints that open short-lived sessions before and
+    after an LLM stream instead of holding a connection open throughout.
+    """
+    return get_session_factory()
+
+
 async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
     """Yield an async database session for FastAPI request dependencies."""
     async with get_session_factory()() as session:

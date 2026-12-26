@@ -112,3 +112,86 @@ async def test_list_thread_messages_ordering_and_missing_thread(
     assert page is not None
     assert page.total == 3
     assert [m.content for m in page.items] == ["First", "Second"]
+
+
+def test_generate_auto_title_cleans_and_truncates() -> None:
+    assert threads_repo.generate_auto_title("   \n\t  ") == "New chat"
+    assert (
+        threads_repo.generate_auto_title('  "How does\nasyncpg   work?"  ')
+        == "How does asyncpg work"
+    )
+    long_prompt = (
+        "Please explain how PostgreSQL MVCC handles concurrent writes safely in production"
+    )
+    auto_title = threads_repo.generate_auto_title(long_prompt)
+    assert len(auto_title) <= 50
+    assert auto_title.endswith("…")
+
+
+async def test_prepare_finalize_turn_auto_title_and_history_filtering(
+    db_session: AsyncSession,
+) -> None:
+    assert (
+        await threads_repo.prepare_message_turn(
+            db_session, uuid.uuid4(), "Hello", "gemini-3.1-flash-lite"
+        )
+        is None
+    )
+
+    thread = await threads_repo.create_thread(db_session)
+    turn1 = await threads_repo.prepare_message_turn(
+        db_session,
+        thread.id,
+        "Explain FastAPI SSE streaming",
+        "gemini-3.1-flash-lite",
+    )
+    assert turn1 is not None
+    assert turn1.auto_title == "Explain FastAPI SSE streaming"
+    assert [(t.role, t.content) for t in turn1.history] == [
+        ("user", "Explain FastAPI SSE streaming")
+    ]
+
+    # Mark first turn as failed empty error — should be skipped in future LLM history.
+    await threads_repo.finalize_assistant_message(
+        db_session,
+        turn1.assistant_message_id,
+        content="",
+        thinking=None,
+        status="error",
+    )
+
+    # Manually rename thread, then verify a second user turn never overwrites title.
+    await threads_repo.modify_thread(db_session, thread.id, "Custom title")
+    turn2 = await threads_repo.prepare_message_turn(
+        db_session,
+        thread.id,
+        "Try again please",
+        "gemini-3.1-flash-lite",
+    )
+    assert turn2 is not None
+    assert turn2.auto_title is None
+    assert [(t.role, t.content) for t in turn2.history] == [
+        ("user", "Explain FastAPI SSE streaming"),
+        ("user", "Try again please"),
+    ]
+
+    await threads_repo.finalize_assistant_message(
+        db_session,
+        turn2.assistant_message_id,
+        content="Sure!",
+        thinking="Thinking briefly",
+        status="complete",
+        input_tokens=20,
+        output_tokens=10,
+        thinking_tokens=5,
+        estimated_cost_usd=0.0001,
+    )
+
+    usage = await threads_repo.get_thread_usage(db_session, thread.id)
+    assert usage is not None
+    assert usage.input_tokens == 20
+    assert usage.output_tokens == 10
+    assert usage.thinking_tokens == 5
+    assert usage.total_tokens == 35
+    assert usage.estimated_cost_usd == 0.0001
+    assert usage.unpriced_messages == 0

@@ -1,4 +1,6 @@
+import pytest
 from sqlalchemy import inspect, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from solace.db.models import Message, Thread
@@ -33,3 +35,34 @@ async def test_delete_thread_cascades_messages(db_session: AsyncSession) -> None
         )
     ).scalars().all()
     assert remaining == []
+
+
+async def test_messages_streaming_and_usage_columns_exist(
+    test_engine: AsyncEngine,
+) -> None:
+    async with test_engine.connect() as conn:
+        columns = await conn.run_sync(
+            lambda sync_conn: {
+                col["name"] for col in inspect(sync_conn).get_columns("messages")
+            }
+        )
+    assert {
+        "thinking",
+        "status",
+        "model",
+        "input_tokens",
+        "output_tokens",
+        "thinking_tokens",
+        "estimated_cost_usd",
+    }.issubset(columns)
+
+
+async def test_messages_status_check_constraint(db_session: AsyncSession) -> None:
+    thread = Thread(title="Status check")
+    db_session.add(thread)
+    await db_session.flush()
+
+    db_session.add(Message(thread_id=thread.id, role="assistant", status="bogus"))
+    with pytest.raises(IntegrityError):
+        await db_session.commit()
+    await db_session.rollback()

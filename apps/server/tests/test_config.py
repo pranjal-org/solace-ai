@@ -34,3 +34,14 @@ def test_cors_origins_parsing() -> None:
         "https://app.example.com",
         "https://admin.example.com",
     ]
+
+
+def test_thinking_level_normalization() -> None:
+    assert Settings(_env_file=None).gemini_thinking_level is None
+    assert Settings(_env_file=None, gemini_thinking_level="   ").gemini_thinking_level is None
+    assert (
+        Settings(_env_file=None, gemini_thinking_level="  LOW ").gemini_thinking_level
+        == "low"
+    )
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, gemini_thinking_level="extreme")

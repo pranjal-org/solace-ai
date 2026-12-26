@@ -11,6 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 ROOT_ENV_FILE = REPO_ROOT / ".env"
 
 RuntimeMode = Literal["local", "hosted"]
+ThinkingLevel = Literal["minimal", "low", "medium", "high"]
 
 
 class Settings(BaseSettings):
@@ -27,6 +28,7 @@ class Settings(BaseSettings):
 
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-3.1-flash-lite"
+    gemini_thinking_level: ThinkingLevel | None = None
 
     server_host: str = "127.0.0.1"
     server_port: int = 8000
@@ -41,6 +43,15 @@ class Settings(BaseSettings):
         """Trim and lowercase ``RUNTIME_MODE`` before validating allowed values."""
         if isinstance(value, str):
             return value.strip().lower()
+        return value
+
+    @field_validator("gemini_thinking_level", mode="before")
+    @classmethod
+    def normalize_thinking_level(cls, value: object) -> object:
+        """Trim, lowercase, and treat empty ``GEMINI_THINKING_LEVEL`` as unset."""
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            return normalized or None
         return value
 
     @property

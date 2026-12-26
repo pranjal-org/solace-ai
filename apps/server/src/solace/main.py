@@ -6,9 +6,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from solace.api.runs import router as runs_router
 from solace.api.threads import router as threads_router
 from solace.config import RuntimeMode, Settings, get_settings
 from solace.db.session import dispose_engine
+from solace.services.runs import RunRegistry
 
 
 class HealthResponse(BaseModel):
@@ -56,6 +58,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url="/redoc" if cfg.runtime_mode == "local" else None,
         lifespan=lifespan,
     )
+    app.state.settings = cfg
+    app.state.run_registry = RunRegistry()
 
     app.add_middleware(
         CORSMiddleware,
@@ -96,6 +100,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     app.include_router(threads_router)
+    app.include_router(runs_router)
 
     return app
 

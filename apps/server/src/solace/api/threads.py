@@ -1,19 +1,57 @@
 import uuid
+from collections.abc import AsyncGenerator
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from solace.db.session import get_db_session
+from solace.api.sse import format_sse_event
+from solace.config import Settings, get_settings
+from solace.db.session import get_db_session, get_db_session_factory
+from solace.providers.base import LLMProvider
+from solace.providers.gemini import GeminiProvider
 from solace.repositories import threads as threads_repo
 from solace.schemas.threads import (
+    MessageCreateRequest,
     MessageListResponse,
     ThreadCreateRequest,
     ThreadListResponse,
     ThreadModifyRequest,
     ThreadResponse,
+    ThreadUsageResponse,
 )
+from solace.services.chat import stream_chat_turn
+from solace.services.runs import RunRegistry, get_run_registry
 
 router = APIRouter(prefix="/api/threads", tags=["threads"])
+
+
+def get_llm_provider(http_request: Request) -> LLMProvider:
+    """Resolve the active LLM provider for streaming requests.
+
+    Uses ``app.state.settings`` when present so ``create_app(settings)`` test
+    instances honor their overridden settings.
+
+    Args:
+        http_request: Incoming FastAPI request object.
+
+    Returns:
+        Configured ``LLMProvider`` instance.
+
+    Raises:
+        HTTPException: 503 if ``GEMINI_API_KEY`` is not configured.
+    """
+    cfg: Settings = getattr(http_request.app.state, "settings", None) or get_settings()
+    if not cfg.gemini_api_key:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="GEMINI_API_KEY is not configured on the server",
+        )
+    return GeminiProvider(
+        api_key=cfg.gemini_api_key,
+        model=cfg.gemini_model,
+        thinking_level=cfg.gemini_thinking_level,
+    )
 
 
 @router.post("", response_model=ThreadResponse, status_code=status.HTTP_201_CREATED)
@@ -119,6 +157,103 @@ async def list_thread_messages(
             detail="Thread not found",
         )
     return messages
+
+
+@router.get("/{thread_id}/usage", response_model=ThreadUsageResponse)
+async def get_thread_usage(
+    thread_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session),
+) -> ThreadUsageResponse:
+    """Return aggregated token counts and estimated USD cost for a thread.
+
+    Args:
+        thread_id: UUID of the target thread.
+        session: Database session injected by FastAPI.
+
+    Returns:
+        Token and cost totals summed across assistant messages in the thread.
+
+    Raises:
+        HTTPException: 404 if the thread does not exist.
+    """
+    usage = await threads_repo.get_thread_usage(session, thread_id)
+    if usage is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Thread not found",
+        )
+    return usage
+
+
+@router.post("/{thread_id}/messages")
+async def stream_thread_message(
+    thread_id: uuid.UUID,
+    request: MessageCreateRequest,
+    http_request: Request,
+    provider: LLMProvider = Depends(get_llm_provider),
+    run_registry: RunRegistry = Depends(get_run_registry),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(
+        get_db_session_factory
+    ),
+) -> StreamingResponse:
+    """Persist a user message and stream the assistant response via SSE.
+
+    Uses short-lived DB sessions for setup and finalization so no pooled
+    PostgreSQL connection is held open during LLM streaming.
+
+    Args:
+        thread_id: UUID of the target thread.
+        request: Request body containing the user message content.
+        http_request: Incoming FastAPI request object.
+        provider: Active LLM provider resolved by FastAPI dependency injection.
+        run_registry: Application-scoped registry tracking cancellable runs.
+        session_factory: Async session factory for short-lived transactions.
+
+    Returns:
+        ``StreamingResponse`` emitting normalized SSE events (``meta``,
+        optional ``title``, ``thinking_delta``, ``text_delta``, optional
+        ``usage``, and terminal ``done`` or ``error``).
+
+    Raises:
+        HTTPException: 404 if the thread does not exist; 503 if no Gemini API
+            key is configured.
+    """
+    cfg: Settings = getattr(http_request.app.state, "settings", None) or get_settings()
+
+    async with session_factory() as setup_session:
+        prepared = await threads_repo.prepare_message_turn(
+            setup_session,
+            thread_id,
+            content=request.content,
+            model=provider.model,
+        )
+
+    if prepared is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Thread not found",
+        )
+
+    async def _sse_stream() -> AsyncGenerator[str, None]:
+        async for item in stream_chat_turn(
+            thread_id=thread_id,
+            prepared=prepared,
+            provider=provider,
+            run_registry=run_registry,
+            session_factory=session_factory,
+            sanitize_errors=cfg.runtime_mode == "hosted",
+        ):
+            yield format_sse_event(item.event, item.data)
+
+    return StreamingResponse(
+        _sse_stream(),
+        media_type="text/event-stream; charset=utf-8",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.patch("/{thread_id}", response_model=ThreadResponse)

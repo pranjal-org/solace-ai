@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from solace.config import Settings, get_settings
-from solace.db.session import create_engine, get_db_session
+from solace.db.session import create_engine, get_db_session, get_db_session_factory
 from solace.main import create_app
 
 SERVER_ROOT = Path(__file__).resolve().parents[1]
@@ -100,15 +100,25 @@ async def db_session(test_engine: AsyncEngine) -> AsyncGenerator[AsyncSession, N
 
 @pytest.fixture
 async def async_client(
+    test_engine: AsyncEngine,
     db_session: AsyncSession,
 ) -> AsyncGenerator[AsyncClient, None]:
     """FastAPI AsyncClient wired to the isolated test DB session."""
     app = create_app(Settings(_env_file=None))
+    test_session_factory = async_sessionmaker(
+        bind=test_engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+    )
 
     async def _override_get_db_session() -> AsyncGenerator[AsyncSession, None]:
         yield db_session
 
+    def _override_get_db_session_factory() -> async_sessionmaker[AsyncSession]:
+        return test_session_factory
+
     app.dependency_overrides[get_db_session] = _override_get_db_session
+    app.dependency_overrides[get_db_session_factory] = _override_get_db_session_factory
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         yield client

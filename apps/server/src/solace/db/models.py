@@ -1,11 +1,14 @@
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
+    Integer,
     String,
     Text,
     Uuid,
@@ -16,6 +19,7 @@ from solace.db.base import Base, utc_now
 
 TITLE_MAX_LENGTH = 50
 DEFAULT_THREAD_TITLE = "New chat"
+MessageStatus = Literal["streaming", "complete", "cancelled", "error"]
 
 
 class Thread(Base):
@@ -69,6 +73,10 @@ class Message(Base):
             "role IN ('user', 'assistant')",
             name="ck_messages_role",
         ),
+        CheckConstraint(
+            "status IN ('streaming', 'complete', 'cancelled', 'error')",
+            name="ck_messages_status",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -84,6 +92,18 @@ class Message(Base):
     )
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    thinking: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="complete",
+        server_default="complete",
+    )
+    model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    thinking_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    estimated_cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from solace.db.models import TITLE_MAX_LENGTH
+from solace.db.models import TITLE_MAX_LENGTH, MessageStatus
 
 
 class ThreadCreateRequest(BaseModel):
@@ -66,7 +66,28 @@ class MessageResponse(BaseModel):
     thread_id: uuid.UUID
     role: Literal["user", "assistant"]
     content: str
+    thinking: str | None = None
+    status: MessageStatus = "complete"
+    model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    thinking_tokens: int | None = None
+    estimated_cost_usd: float | None = None
     created_at: datetime
+
+
+class MessageCreateRequest(BaseModel):
+    """Request payload for sending a user message in a thread."""
+
+    content: str = Field(..., min_length=1)
+
+    @field_validator("content", mode="before")
+    @classmethod
+    def strip_content(cls, value: object) -> object:
+        """Trim surrounding whitespace before enforcing non-empty validation."""
+        if isinstance(value, str):
+            return value.strip()
+        return value
 
 
 class MessageListResponse(BaseModel):
@@ -76,3 +97,22 @@ class MessageListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class ThreadUsageResponse(BaseModel):
+    """Aggregated token usage and estimated cost totals for a thread."""
+
+    thread_id: uuid.UUID
+    input_tokens: int
+    output_tokens: int
+    thinking_tokens: int
+    total_tokens: int
+    estimated_cost_usd: float
+    unpriced_messages: int
+
+
+class RunCancelResponse(BaseModel):
+    """Response body returned when cancelling an active streaming run."""
+
+    run_id: uuid.UUID
+    status: Literal["cancelling"]

@@ -12,3 +12,77 @@
     @apply bg-white text-stone-900 antialiased;
   }
 }
+
+/* Warm light highlight.js theme tuned to the stone workspace palette. */
+.hljs {
+  color: #292524;
+  background: transparent;
+}
+
+.hljs-comment,
+.hljs-quote {
+  color: #78716c;
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-subst,
+.hljs-meta .hljs-keyword {
+  color: #b91c1c;
+}
+
+.hljs-number,
+.hljs-literal,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-tag .hljs-attr {
+  color: #0369a1;
+}
+
+.hljs-string,
+.hljs-doctag,
+.hljs-regexp {
+  color: #15803d;
+}
+
+.hljs-title,
+.hljs-section,
+.hljs-selector-id,
+.hljs-title.function_,
+.hljs-title.class_ {
+  color: #6d28d9;
+}
+
+.hljs-type,
+.hljs-built_in,
+.hljs-builtin-name,
+.hljs-class .hljs-title,
+.hljs-attr,
+.hljs-attribute {
+  color: #b45309;
+}
+
+.hljs-symbol,
+.hljs-bullet,
+.hljs-link {
+  color: #0f766e;
+}
+
+.hljs-deletion {
+  color: #991b1b;
+  background-color: #fee2e2;
+}
+
+.hljs-addition {
+  color: #166534;
+  background-color: #dcfce7;
+}
+
+.hljs-emphasis {
+  font-style: italic;
+}
+
+.hljs-strong {
+  font-weight: 600;
+}

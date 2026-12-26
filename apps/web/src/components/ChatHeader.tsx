@@ -1,5 +1,6 @@
 import { PanelLeft } from "lucide-react";
-import type { ConfigResponse, Thread } from "../lib/api";
+import type { ConfigResponse, Thread, ThreadUsageResponse } from "../lib/api";
+import { UsageBadge } from "./UsageBadge";
 
 interface ChatHeaderProps {
   sidebarOpen: boolean;
@@ -7,15 +8,17 @@ interface ChatHeaderProps {
   activeThread: Thread | null;
   connectionStatus: "loading" | "connected" | "error";
   config: ConfigResponse | null;
+  usage: ThreadUsageResponse | null;
 }
 
-/** Top workspace bar displaying sidebar toggle, active thread title, and runtime metadata. */
+/** Top workspace bar displaying sidebar toggle, active thread title, usage readout, and runtime metadata. */
 export function ChatHeader({
   sidebarOpen,
   onToggleSidebar,
   activeThread,
   connectionStatus,
   config,
+  usage,
 }: ChatHeaderProps) {
   return (
     <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-stone-200 bg-white px-3">
@@ -36,6 +39,10 @@ export function ChatHeader({
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
+        {connectionStatus === "connected" && activeThread && (
+          <UsageBadge usage={usage} />
+        )}
+
         {config && connectionStatus === "connected" && (
           <span
             title={`Provider: ${config.provider}`}

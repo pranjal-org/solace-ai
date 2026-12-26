@@ -1,4 +1,5 @@
 import type { Message } from "../lib/api";
+import { MarkdownContent } from "./MarkdownContent";
 import { ThinkingBlock } from "./ThinkingBlock";
 
 interface MessageBubbleProps {
@@ -50,12 +51,12 @@ export function MessageBubble({
             <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-stone-400 [animation-delay:300ms]" />
           </div>
         ) : hasContent ? (
-          <div className="whitespace-pre-wrap break-words">
-            {message.content}
+          <div>
+            <MarkdownContent content={message.content} />
             {isStreaming && (
               <span
                 aria-hidden="true"
-                className="ml-0.5 inline-block h-3.5 w-1.5 translate-y-0.5 animate-pulse rounded-xs bg-stone-400"
+                className="mt-1 inline-block h-3.5 w-1.5 animate-pulse rounded-xs bg-stone-400"
               />
             )}
           </div>

@@ -73,6 +73,17 @@ export interface RunCancelResponse {
   status: "cancelling";
 }
 
+/** Aggregated token counts and estimated USD cost returned by `GET /api/threads/{threadId}/usage`. */
+export interface ThreadUsageResponse {
+  thread_id: string;
+  input_tokens: number;
+  output_tokens: number;
+  thinking_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+  unpriced_messages: number;
+}
+
 /** Normalized SSE event emitted by `POST /api/threads/{threadId}/messages`. */
 export type StreamEvent =
   | {
@@ -379,6 +390,16 @@ export async function streamThreadMessage(
 export function cancelRun(runId: string): Promise<RunCancelResponse> {
   return fetchJson<RunCancelResponse>(`/api/runs/${runId}/cancel`, {
     method: "POST",
+  });
+}
+
+/** Fetch aggregated token usage and estimated USD cost via `GET /api/threads/{threadId}/usage`. */
+export function getThreadUsage(
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<ThreadUsageResponse> {
+  return fetchJson<ThreadUsageResponse>(`/api/threads/${threadId}/usage`, {
+    signal,
   });
 }
 

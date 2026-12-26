@@ -27,6 +27,7 @@ export interface UseChatStreamOptions {
   ) => void;
   removeMessages: (messageIds: string[]) => void;
   skipNextFetchFor: (threadId: string) => void;
+  onUsageUpdated?: () => void;
 }
 
 /** Return shape of the `useChatStream` hook. */
@@ -73,6 +74,7 @@ export function useChatStream({
   updateMessage,
   removeMessages,
   skipNextFetchFor,
+  onUsageUpdated,
 }: UseChatStreamOptions): UseChatStreamResult {
   const [isStreaming, setIsStreaming] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
@@ -299,6 +301,7 @@ export function useChatStream({
                   thinking_tokens: event.data.thinking_tokens,
                   estimated_cost_usd: event.data.estimated_cost_usd,
                 }));
+                onUsageUpdated?.();
                 break;
               }
               case "done": {
@@ -307,6 +310,7 @@ export function useChatStream({
                   ...msg,
                   status: event.data.status,
                 }));
+                onUsageUpdated?.();
                 break;
               }
               case "error": {
@@ -374,6 +378,7 @@ export function useChatStream({
       updateMessage,
       applyAutoTitle,
       removeMessages,
+      onUsageUpdated,
     ],
   );
 

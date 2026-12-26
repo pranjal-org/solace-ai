@@ -5,6 +5,7 @@ import { ThreadView } from "./components/ThreadView";
 import { useChatStream } from "./hooks/useChatStream";
 import { useThreadMessages } from "./hooks/useThreadMessages";
 import { useThreads } from "./hooks/useThreads";
+import { useThreadUsage } from "./hooks/useThreadUsage";
 import { type ConfigResponse, getConfig, getHealth } from "./lib/api";
 
 type ConnectionState =
@@ -52,6 +53,10 @@ export function App() {
     threadsState.activeThreadId,
     isConnected,
   );
+  const usageState = useThreadUsage(
+    threadsState.activeThreadId,
+    isConnected,
+  );
   const streamState = useChatStream({
     activeThreadId: threadsState.activeThreadId,
     connected: isConnected,
@@ -62,6 +67,7 @@ export function App() {
     updateMessage: messagesState.updateMessage,
     removeMessages: messagesState.removeMessages,
     skipNextFetchFor: messagesState.skipNextFetchFor,
+    onUsageUpdated: usageState.refreshUsage,
   });
 
   const handleRetryConnection = useCallback(() => {
@@ -100,6 +106,7 @@ export function App() {
           activeThread={threadsState.activeThread}
           connectionStatus={connection.status}
           config={connection.status === "connected" ? connection.config : null}
+          usage={usageState.usage}
         />
 
         <ThreadView

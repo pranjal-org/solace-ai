@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from solace.config import Settings
@@ -45,6 +46,24 @@ def test_hosted_mode_disables_docs_and_reports_mode() -> None:
     config_response = client.get("/api/config")
     assert config_response.status_code == 200
     assert config_response.json()["runtime_mode"] == "hosted"
+    assert config_response.headers["x-content-type-options"] == "nosniff"
+    assert config_response.headers["referrer-policy"] == "no-referrer"
+    assert config_response.headers["x-frame-options"] == "DENY"
 
     assert client.get("/docs").status_code == 404
     assert client.get("/redoc").status_code == 404
+    assert client.get("/openapi.json").status_code == 404
+
+
+def test_local_mode_exposes_openapi_schema() -> None:
+    app = create_app(Settings(_env_file=None, runtime_mode="local"))
+    client = TestClient(app)
+
+    assert client.get("/openapi.json").status_code == 200
+
+
+def test_hosted_mode_rejects_wildcard_cors_origin() -> None:
+    with pytest.raises(ValueError, match="CORS_ORIGINS"):
+        create_app(
+            Settings(_env_file=None, runtime_mode="hosted", cors_origins="*")
+        )

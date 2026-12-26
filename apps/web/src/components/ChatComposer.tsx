@@ -1,8 +1,10 @@
 import { AlertCircle, ArrowUp, Square, X } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import type { RestoredDraft } from "../hooks/useChatStream";
+import { MESSAGE_CONTENT_MAX_LENGTH } from "../lib/api";
 
 const MAX_TEXTAREA_HEIGHT_PX = 192;
+const CHAR_COUNTER_THRESHOLD = 4000;
 
 interface ChatComposerProps {
   disabled: boolean;
@@ -56,7 +58,10 @@ export function ChatComposer({
     el.style.height = `${Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT_PX)}px`;
   }, [draft]);
 
-  const canSend = !disabled && !isStreaming && draft.trim().length > 0;
+  const trimmedLength = draft.trim().length;
+  const isOverLimit = draft.length > MESSAGE_CONTENT_MAX_LENGTH;
+  const canSend =
+    !disabled && !isStreaming && trimmedLength > 0 && !isOverLimit;
 
   const submit = () => {
     if (!canSend) {
@@ -109,6 +114,7 @@ export function ChatComposer({
             rows={1}
             value={draft}
             disabled={disabled}
+            maxLength={MESSAGE_CONTENT_MAX_LENGTH}
             placeholder={placeholder}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={handleKeyDown}
@@ -141,9 +147,20 @@ export function ChatComposer({
           )}
         </div>
 
-        <p className="mt-1.5 text-center text-[11px] text-stone-400">
-          Enter to send · Shift+Enter for newline
-        </p>
+        <div className="mt-1.5 flex items-center justify-center gap-3 text-[11px] text-stone-400">
+          <span>Enter to send · Shift+Enter for newline</span>
+          {draft.length >= CHAR_COUNTER_THRESHOLD && (
+            <span
+              className={`font-mono ${
+                draft.length >= MESSAGE_CONTENT_MAX_LENGTH
+                  ? "text-amber-600"
+                  : "text-stone-500"
+              }`}
+            >
+              {draft.length}/{MESSAGE_CONTENT_MAX_LENGTH}
+            </span>
+          )}
+        </div>
       </div>
     </div>
   );

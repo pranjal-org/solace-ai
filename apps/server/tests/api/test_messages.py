@@ -217,6 +217,11 @@ async def test_stream_message_validation_and_not_found(
                 f"/api/threads/{thread_id}/messages", json={"content": "   "}
             )
         ).status_code == 422
+        assert (
+            await client.post(
+                f"/api/threads/{thread_id}/messages", json={"content": "a" * 5001}
+            )
+        ).status_code == 422
 
 
 async def test_stream_message_mid_stream_cancel_preserves_partial_text(

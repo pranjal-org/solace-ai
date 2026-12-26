@@ -6,6 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from solace.db.models import TITLE_MAX_LENGTH, MessageStatus
 
+MAX_MESSAGE_CONTENT_LENGTH = 5000
+
 
 class ThreadCreateRequest(BaseModel):
     """Request payload for creating a new thread."""
@@ -79,7 +81,7 @@ class MessageResponse(BaseModel):
 class MessageCreateRequest(BaseModel):
     """Request payload for sending a user message in a thread."""
 
-    content: str = Field(..., min_length=1)
+    content: str = Field(..., min_length=1, max_length=MAX_MESSAGE_CONTENT_LENGTH)
 
     @field_validator("content", mode="before")
     @classmethod

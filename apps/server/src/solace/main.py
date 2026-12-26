@@ -50,12 +50,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         Configured ``FastAPI`` application instance.
     """
     cfg = settings or get_settings()
+    is_hosted = cfg.runtime_mode == "hosted"
+
+    if is_hosted and "*" in cfg.cors_origin_list:
+        raise ValueError("CORS_ORIGINS cannot contain '*' when RUNTIME_MODE=hosted")
 
     app = FastAPI(
         title="solace-ai API",
         version="0.1.0",
-        docs_url="/docs" if cfg.runtime_mode == "local" else None,
-        redoc_url="/redoc" if cfg.runtime_mode == "local" else None,
+        docs_url="/docs" if not is_hosted else None,
+        redoc_url="/redoc" if not is_hosted else None,
+        openapi_url="/openapi.json" if not is_hosted else None,
         lifespan=lifespan,
     )
     app.state.settings = cfg
@@ -65,9 +70,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=cfg.cors_origin_list,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=(
+            ["GET", "POST", "PATCH", "DELETE", "OPTIONS"] if is_hosted else ["*"]
+        ),
+        allow_headers=["Content-Type", "Accept"] if is_hosted else ["*"],
     )
+
+    if is_hosted:
+
+        @app.middleware("http")
+        async def security_headers_middleware(request: Request, call_next):
+            response = await call_next(request)
+            response.headers.setdefault("X-Content-Type-Options", "nosniff")
+            response.headers.setdefault("Referrer-Policy", "no-referrer")
+            response.headers.setdefault("X-Frame-Options", "DENY")
+            return response
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(

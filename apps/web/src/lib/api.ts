@@ -1,6 +1,9 @@
 /** Maximum allowed length for a thread title (mirrors backend validation). */
 export const THREAD_TITLE_MAX_LENGTH = 50;
 
+/** Maximum allowed length for a user message (mirrors backend validation). */
+export const MESSAGE_CONTENT_MAX_LENGTH = 5000;
+
 /** Response returned by `GET /api/health`. */
 export interface HealthResponse {
   status: string;

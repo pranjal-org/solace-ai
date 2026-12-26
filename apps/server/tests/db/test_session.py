@@ -3,7 +3,7 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from solace.db.models import Message, Thread
+from solace.db.models import McpServer, Message, Thread, ToolCall
 
 
 async def test_alembic_creates_expected_tables(test_engine: AsyncEngine) -> None:
@@ -11,7 +11,14 @@ async def test_alembic_creates_expected_tables(test_engine: AsyncEngine) -> None
         table_names = await conn.run_sync(
             lambda sync_conn: set(inspect(sync_conn).get_table_names())
         )
-    assert {"threads", "messages", "alembic_version"}.issubset(table_names)
+    assert {
+        "threads",
+        "messages",
+        "mcp_servers",
+        "tool_approval_rules",
+        "tool_calls",
+        "alembic_version",
+    }.issubset(table_names)
 
 
 async def test_database_connectivity(db_session: AsyncSession) -> None:
@@ -63,6 +70,34 @@ async def test_messages_status_check_constraint(db_session: AsyncSession) -> Non
     await db_session.flush()
 
     db_session.add(Message(thread_id=thread.id, role="assistant", status="bogus"))
+    with pytest.raises(IntegrityError):
+        await db_session.commit()
+    await db_session.rollback()
+
+
+async def test_mcp_and_tool_call_constraints(db_session: AsyncSession) -> None:
+    db_session.add(
+        McpServer(name="Bad transport", slug="bad", transport="sse", command="echo")
+    )
+    with pytest.raises(IntegrityError):
+        await db_session.commit()
+    await db_session.rollback()
+
+    thread = Thread(title="Tool status check")
+    msg = Message(role="assistant", content="")
+    thread.messages.append(msg)
+    db_session.add(thread)
+    await db_session.flush()
+
+    db_session.add(
+        ToolCall(
+            message_id=msg.id,
+            server_name="Test",
+            tool_name="echo",
+            arguments={},
+            status="bogus",
+        )
+    )
     with pytest.raises(IntegrityError):
         await db_session.commit()
     await db_session.rollback()

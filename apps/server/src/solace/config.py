@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.1-flash-lite"
     gemini_thinking_level: ThinkingLevel | None = None
 
+    enable_local_mcp_stdio: bool | None = None
+    mcp_tool_timeout_seconds: int = 30
+    mcp_max_tool_iterations: int = 4
+
     server_host: str = "127.0.0.1"
     server_port: int = 8000
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
@@ -60,9 +64,20 @@ class Settings(BaseSettings):
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
     @property
+    def local_mcp_enabled(self) -> bool:
+        """Whether local ``stdio`` MCP subprocess servers are allowed.
+
+        Defaults to ``True`` in ``local`` mode and ``False`` in ``hosted`` mode
+        unless explicitly overridden via ``ENABLE_LOCAL_MCP_STDIO``.
+        """
+        if self.enable_local_mcp_stdio is not None:
+            return self.enable_local_mcp_stdio
+        return self.runtime_mode == "local"
+
+    @property
     def public_features(self) -> dict[str, bool]:
         """Non-secret capability flags advertised to web and desktop clients."""
-        return {}
+        return {"mcp": self.local_mcp_enabled}
 
 
 @lru_cache

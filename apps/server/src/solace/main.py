@@ -6,10 +6,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from solace.api.mcp import router as mcp_router
 from solace.api.runs import router as runs_router
 from solace.api.threads import router as threads_router
 from solace.config import RuntimeMode, Settings, get_settings
 from solace.db.session import dispose_engine
+from solace.services.mcp_manager import McpManager
 from solace.services.runs import RunRegistry
 
 
@@ -29,13 +31,16 @@ class ConfigResponse(BaseModel):
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Manage FastAPI startup and shutdown lifecycle hooks.
 
-    Disposes the global SQLAlchemy engine on shutdown so pooled database
-    connections close cleanly.
+    Closes active MCP subprocess sessions and disposes the global SQLAlchemy
+    engine on shutdown so resources release cleanly.
     """
     yield
+    mcp_manager: McpManager | None = getattr(app.state, "mcp_manager", None)
+    if mcp_manager is not None:
+        await mcp_manager.close_all()
     await dispose_engine()
 
 
@@ -65,6 +70,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = cfg
     app.state.run_registry = RunRegistry()
+    app.state.mcp_manager = McpManager(
+        default_timeout_seconds=cfg.mcp_tool_timeout_seconds
+    )
 
     app.add_middleware(
         CORSMiddleware,
@@ -118,6 +126,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(threads_router)
     app.include_router(runs_router)
+    app.include_router(mcp_router)
 
     return app
 

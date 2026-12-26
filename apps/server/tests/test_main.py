@@ -33,7 +33,7 @@ def test_config_endpoint_excludes_secrets() -> None:
         "runtime_mode": "local",
         "provider": "gemini",
         "model": "gemini-3.1-flash-lite",
-        "features": {},
+        "features": {"mcp": True},
     }
     assert "super-secret-key" not in response.text
     assert "api_key" not in response.text.lower()
@@ -46,6 +46,7 @@ def test_hosted_mode_disables_docs_and_reports_mode() -> None:
     config_response = client.get("/api/config")
     assert config_response.status_code == 200
     assert config_response.json()["runtime_mode"] == "hosted"
+    assert config_response.json()["features"] == {"mcp": False}
     assert config_response.headers["x-content-type-options"] == "nosniff"
     assert config_response.headers["referrer-policy"] == "no-referrer"
     assert config_response.headers["x-frame-options"] == "DENY"

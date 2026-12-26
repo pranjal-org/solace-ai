@@ -87,7 +87,7 @@ async def test_engine() -> AsyncGenerator[AsyncEngine, None]:
 async def db_session(test_engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
     """Provide a clean async session per test by truncating tables beforehand."""
     async with test_engine.begin() as conn:
-        await conn.execute(text("TRUNCATE TABLE threads CASCADE"))
+        await conn.execute(text("TRUNCATE TABLE threads, mcp_servers CASCADE"))
 
     session_factory = async_sessionmaker(
         bind=test_engine,

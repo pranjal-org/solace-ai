@@ -12,6 +12,7 @@ from solace.services.mcp_manager import (
     MAX_QUALIFIED_TOOL_NAME_LENGTH,
     McpConnectionError,
     McpManager,
+    _unwrap_exception_message,
     qualify_tool_name,
     validate_http_mcp_url,
 )
@@ -28,6 +29,19 @@ def test_qualify_tool_name_sanitizes_and_clamps() -> None:
     assert len(long_a) <= MAX_QUALIFIED_TOOL_NAME_LENGTH
     assert len(long_b) <= MAX_QUALIFIED_TOOL_NAME_LENGTH
     assert long_a != long_b
+
+
+def test_unwrap_exception_message_extracts_taskgroup_leaf() -> None:
+    nested = ExceptionGroup(
+        "unhandled errors in a TaskGroup",
+        [
+            ExceptionGroup(
+                "inner",
+                [RuntimeError("401 Unauthorized from remote MCP")],
+            )
+        ],
+    )
+    assert _unwrap_exception_message(nested) == "401 Unauthorized from remote MCP"
 
 
 def test_validate_http_mcp_url_ssrf_policy() -> None:

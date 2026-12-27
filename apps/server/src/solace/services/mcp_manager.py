@@ -29,6 +29,19 @@ class McpConnectionError(Exception):
     """Raised when connecting to or calling a tool on an MCP server fails."""
 
 
+def _unwrap_exception_message(exc: BaseException) -> str:
+    """Extract readable leaf error messages from ``anyio`` ``ExceptionGroup`` wrappers."""
+    if isinstance(exc, BaseExceptionGroup):
+        messages: list[str] = []
+        for sub in exc.exceptions:
+            msg = _unwrap_exception_message(sub)
+            if msg and msg not in messages:
+                messages.append(msg)
+        if messages:
+            return "; ".join(messages)
+    return str(exc) or exc.__class__.__name__
+
+
 def validate_http_mcp_url(url: str, *, is_hosted: bool = False) -> None:
     """Validate an HTTP MCP server URL and enforce SSRF guardrails when hosted.
 
@@ -269,7 +282,7 @@ class McpManager:
                 raise ValueError(f"Unsupported MCP transport: {runtime.transport}")
         except Exception as exc:
             runtime.status = "error"
-            runtime.error_detail = str(exc) or exc.__class__.__name__
+            runtime.error_detail = _unwrap_exception_message(exc)
             runtime.tools = []
             self._rebuild_tool_index()
             runtime.ready_event.set()
@@ -413,7 +426,9 @@ class McpManager:
                 f"Tool '{tool_name}' timed out after {int(timeout)}s"
             ) from exc
         except Exception as exc:
-            raise McpConnectionError(f"Tool '{tool_name}' failed: {exc}") from exc
+            raise McpConnectionError(
+                f"Tool '{tool_name}' failed: {_unwrap_exception_message(exc)}"
+            ) from exc
 
         return _format_tool_result(result)
 

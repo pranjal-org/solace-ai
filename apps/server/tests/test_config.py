@@ -8,7 +8,11 @@ def test_default_settings() -> None:
     settings = Settings(_env_file=None)
     assert settings.runtime_mode == "local"
     assert settings.gemini_model == "gemini-3.1-flash-lite"
-    assert settings.public_features == {"mcp": True}
+    assert settings.public_features == {
+        "mcp": True,
+        "mcp_stdio": True,
+        "mcp_http": True,
+    }
     assert settings.cors_origin_list == [
         "http://localhost:5173",
         "http://127.0.0.1:5173",

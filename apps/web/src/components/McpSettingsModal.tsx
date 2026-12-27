@@ -15,12 +15,14 @@ import type {
   McpServerCreateRequest,
   McpServerUpdateRequest,
   McpToolInfo,
+  McpTransport,
   ToolApprovalRule,
 } from "../lib/api";
 
 interface McpSettingsModalProps {
   open: boolean;
   onClose: () => void;
+  mcpStdioEnabled: boolean;
   servers: McpServer[];
   rules: ToolApprovalRule[];
   toolsByServerId: Record<string, McpToolInfo[]>;
@@ -52,6 +54,7 @@ interface EnvEntry {
 export function McpSettingsModal({
   open,
   onClose,
+  mcpStdioEnabled,
   servers,
   rules,
   toolsByServerId,
@@ -73,10 +76,15 @@ export function McpSettingsModal({
   const [expandedToolsId, setExpandedToolsId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  const [transport, setTransport] = useState<McpTransport>(() =>
+    mcpStdioEnabled ? "stdio" : "streamable_http",
+  );
   const [name, setName] = useState("");
   const [command, setCommand] = useState("");
   const [argsText, setArgsText] = useState("");
+  const [url, setUrl] = useState("");
   const [envRows, setEnvRows] = useState<EnvEntry[]>([]);
+  const [headerRows, setHeaderRows] = useState<EnvEntry[]>([]);
   const [enabled, setEnabled] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
@@ -100,10 +108,13 @@ export function McpSettingsModal({
   const resetForm = () => {
     setShowForm(false);
     setEditingServer(null);
+    setTransport(mcpStdioEnabled ? "stdio" : "streamable_http");
     setName("");
     setCommand("");
     setArgsText("");
+    setUrl("");
     setEnvRows([]);
+    setHeaderRows([]);
     setEnabled(true);
   };
 
@@ -114,18 +125,38 @@ export function McpSettingsModal({
 
   const openEditForm = (server: McpServer) => {
     setEditingServer(server);
+    setTransport(server.transport);
     setName(server.name);
-    setCommand(server.command);
+    setCommand(server.command ?? "");
     setArgsText(server.args.join("\n"));
+    setUrl(server.url ?? "");
     // Secret values are never returned from backend; keep blank unless user enters replacements.
     setEnvRows([]);
+    setHeaderRows([]);
     setEnabled(server.enabled);
     setShowForm(true);
   };
 
+  const buildKvDict = (rows: EnvEntry[]): Record<string, string> => {
+    const dict: Record<string, string> = {};
+    for (const row of rows) {
+      const key = row.key.trim();
+      if (key) {
+        dict[key] = row.value;
+      }
+    }
+    return dict;
+  };
+
   const handleSubmitForm = async (event: FormEvent) => {
     event.preventDefault();
-    if (!name.trim() || !command.trim()) {
+    if (!name.trim()) {
+      return;
+    }
+    if (transport === "stdio" && !command.trim()) {
+      return;
+    }
+    if (transport === "streamable_http" && !url.trim()) {
       return;
     }
 
@@ -133,38 +164,52 @@ export function McpSettingsModal({
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
-
-    const envDict: Record<string, string> = {};
-    for (const row of envRows) {
-      const key = row.key.trim();
-      if (key) {
-        envDict[key] = row.value;
-      }
-    }
+    const envDict = buildKvDict(envRows);
+    const headerDict = buildKvDict(headerRows);
 
     setSubmitting(true);
     try {
       if (editingServer) {
-        const updatePayload: McpServerUpdateRequest = {
-          name: name.trim(),
-          command: command.trim(),
-          args,
-          enabled,
-          ...(Object.keys(envDict).length > 0 ? { env: envDict } : {}),
-        };
+        const updatePayload: McpServerUpdateRequest =
+          transport === "stdio"
+            ? {
+                name: name.trim(),
+                command: command.trim(),
+                args,
+                enabled,
+                ...(Object.keys(envDict).length > 0 ? { env: envDict } : {}),
+              }
+            : {
+                name: name.trim(),
+                url: url.trim(),
+                enabled,
+                ...(Object.keys(headerDict).length > 0
+                  ? { headers: headerDict }
+                  : {}),
+              };
         const updated = await onEditServer(editingServer.id, updatePayload);
         if (updated) {
           resetForm();
         }
       } else {
-        const created = await onAddServer({
-          name: name.trim(),
-          transport: "stdio",
-          command: command.trim(),
-          args,
-          env: envDict,
-          enabled,
-        });
+        const createPayload: McpServerCreateRequest =
+          transport === "stdio"
+            ? {
+                name: name.trim(),
+                transport: "stdio",
+                command: command.trim(),
+                args,
+                env: envDict,
+                enabled,
+              }
+            : {
+                name: name.trim(),
+                transport: "streamable_http",
+                url: url.trim(),
+                headers: headerDict,
+                enabled,
+              };
+        const created = await onAddServer(createPayload);
         if (created) {
           resetForm();
         }
@@ -213,7 +258,7 @@ export function McpSettingsModal({
               MCP Tools &amp; Permissions
             </h2>
             <p className="text-xs text-stone-500">
-              Manage local stdio MCP servers and saved tool approvals.
+              Manage local stdio or remote HTTP MCP servers and saved tool approvals.
             </p>
           </div>
           <button
@@ -308,117 +353,254 @@ export function McpSettingsModal({
                     </button>
                   </div>
 
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <label className="block">
+                  {!editingServer && (
+                    <div>
                       <span className="mb-1 block font-medium text-stone-700">
-                        Name
+                        Transport
                       </span>
-                      <input
-                        type="text"
-                        required
-                        maxLength={50}
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        placeholder="Local Notes"
-                        className="w-full rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs focus:border-stone-400 focus:outline-none"
-                      />
-                    </label>
-
-                    <label className="block">
-                      <span className="mb-1 block font-medium text-stone-700">
-                        Command
-                      </span>
-                      <input
-                        type="text"
-                        required
-                        value={command}
-                        onChange={(e) => setCommand(e.target.value)}
-                        placeholder="npx"
-                        className="w-full rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-stone-400 focus:outline-none"
-                      />
-                    </label>
-                  </div>
-
-                  <label className="block">
-                    <span className="mb-1 block font-medium text-stone-700">
-                      Arguments (one per line)
-                    </span>
-                    <textarea
-                      rows={3}
-                      value={argsText}
-                      onChange={(e) => setArgsText(e.target.value)}
-                      placeholder={"-y\n@modelcontextprotocol/server-filesystem\n/Users/me/notes"}
-                      className="w-full rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-stone-400 focus:outline-none"
-                    />
-                  </label>
-
-                  <div>
-                    <div className="mb-1 flex items-center justify-between">
-                      <span className="font-medium text-stone-700">
-                        Environment variables
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setEnvRows((prev) => [...prev, { key: "", value: "" }])
-                        }
-                        className="text-[11px] font-medium text-stone-600 hover:text-stone-900"
-                      >
-                        + Add variable
-                      </button>
+                      <div className="inline-flex rounded-lg border border-stone-200 bg-white p-0.5">
+                        {mcpStdioEnabled && (
+                          <button
+                            type="button"
+                            onClick={() => setTransport("stdio")}
+                            className={`rounded-md px-3 py-1 text-xs font-medium transition ${
+                              transport === "stdio"
+                                ? "bg-stone-900 text-white"
+                                : "text-stone-600 hover:text-stone-900"
+                            }`}
+                          >
+                            Local (stdio)
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setTransport("streamable_http")}
+                          className={`rounded-md px-3 py-1 text-xs font-medium transition ${
+                            transport === "streamable_http"
+                              ? "bg-stone-900 text-white"
+                              : "text-stone-600 hover:text-stone-900"
+                          }`}
+                        >
+                          Remote (HTTP)
+                        </button>
+                      </div>
                     </div>
-                    {editingServer && editingServer.env_keys.length > 0 && (
-                      <p className="mb-1.5 text-[11px] text-stone-500">
-                        Saved keys:{" "}
-                        <span className="font-mono">
-                          {editingServer.env_keys.join(", ")}
-                        </span>
-                        . Leave empty to keep existing secrets.
-                      </p>
-                    )}
-                    <div className="space-y-1.5">
-                      {envRows.map((row, idx) => (
-                        <div key={idx} className="flex items-center gap-2">
+                  )}
+
+                  {transport === "stdio" ? (
+                    <>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <label className="block">
+                          <span className="mb-1 block font-medium text-stone-700">
+                            Name
+                          </span>
                           <input
                             type="text"
-                            value={row.key}
-                            onChange={(e) =>
-                              setEnvRows((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx ? { ...item, key: e.target.value } : item,
-                                ),
-                              )
-                            }
-                            placeholder="KEY"
-                            className="w-2/5 rounded-lg border border-stone-200 bg-white px-2 py-1 font-mono text-[11px] focus:border-stone-400 focus:outline-none"
+                            required
+                            maxLength={50}
+                            value={name}
+                            onChange={(e) => setName(e.target.value)}
+                            placeholder="Local Notes"
+                            className="w-full rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs focus:border-stone-400 focus:outline-none"
                           />
+                        </label>
+
+                        <label className="block">
+                          <span className="mb-1 block font-medium text-stone-700">
+                            Command
+                          </span>
                           <input
-                            type="password"
-                            value={row.value}
-                            onChange={(e) =>
-                              setEnvRows((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx ? { ...item, value: e.target.value } : item,
-                                ),
-                              )
-                            }
-                            placeholder="value"
-                            className="flex-1 rounded-lg border border-stone-200 bg-white px-2 py-1 font-mono text-[11px] focus:border-stone-400 focus:outline-none"
+                            type="text"
+                            required
+                            value={command}
+                            onChange={(e) => setCommand(e.target.value)}
+                            placeholder="npx"
+                            className="w-full rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-stone-400 focus:outline-none"
                           />
+                        </label>
+                      </div>
+
+                      <label className="block">
+                        <span className="mb-1 block font-medium text-stone-700">
+                          Arguments (one per line)
+                        </span>
+                        <textarea
+                          rows={3}
+                          value={argsText}
+                          onChange={(e) => setArgsText(e.target.value)}
+                          placeholder={"-y\n@modelcontextprotocol/server-filesystem\n/Users/me/notes"}
+                          className="w-full rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-stone-400 focus:outline-none"
+                        />
+                      </label>
+
+                      <div>
+                        <div className="mb-1 flex items-center justify-between">
+                          <span className="font-medium text-stone-700">
+                            Environment variables
+                          </span>
                           <button
                             type="button"
                             onClick={() =>
-                              setEnvRows((prev) => prev.filter((_, i) => i !== idx))
+                              setEnvRows((prev) => [...prev, { key: "", value: "" }])
                             }
-                            aria-label="Remove variable"
-                            className="rounded p-1 text-stone-400 hover:bg-stone-200 hover:text-stone-700"
+                            className="text-[11px] font-medium text-stone-600 hover:text-stone-900"
                           >
-                            <X className="h-3.5 w-3.5" aria-hidden="true" />
+                            + Add variable
                           </button>
                         </div>
-                      ))}
-                    </div>
-                  </div>
+                        {editingServer && editingServer.env_keys.length > 0 && (
+                          <p className="mb-1.5 text-[11px] text-stone-500">
+                            Saved keys:{" "}
+                            <span className="font-mono">
+                              {editingServer.env_keys.join(", ")}
+                            </span>
+                            . Leave empty to keep existing secrets.
+                          </p>
+                        )}
+                        <div className="space-y-1.5">
+                          {envRows.map((row, idx) => (
+                            <div key={idx} className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={row.key}
+                                onChange={(e) =>
+                                  setEnvRows((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, key: e.target.value } : item,
+                                    ),
+                                  )
+                                }
+                                placeholder="KEY"
+                                className="w-2/5 rounded-lg border border-stone-200 bg-white px-2 py-1 font-mono text-[11px] focus:border-stone-400 focus:outline-none"
+                              />
+                              <input
+                                type="password"
+                                value={row.value}
+                                onChange={(e) =>
+                                  setEnvRows((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, value: e.target.value } : item,
+                                    ),
+                                  )
+                                }
+                                placeholder="value"
+                                className="flex-1 rounded-lg border border-stone-200 bg-white px-2 py-1 font-mono text-[11px] focus:border-stone-400 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEnvRows((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                aria-label="Remove variable"
+                                className="rounded p-1 text-stone-400 hover:bg-stone-200 hover:text-stone-700"
+                              >
+                                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <label className="block">
+                        <span className="mb-1 block font-medium text-stone-700">
+                          Name
+                        </span>
+                        <input
+                          type="text"
+                          required
+                          maxLength={50}
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                          placeholder="GitHub Remote"
+                          className="w-full rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs focus:border-stone-400 focus:outline-none"
+                        />
+                      </label>
+
+                      <label className="block">
+                        <span className="mb-1 block font-medium text-stone-700">
+                          Server URL (Streamable HTTP)
+                        </span>
+                        <input
+                          type="url"
+                          required
+                          value={url}
+                          onChange={(e) => setUrl(e.target.value)}
+                          placeholder="https://api.githubcopilot.com/mcp/"
+                          className="w-full rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-stone-400 focus:outline-none"
+                        />
+                      </label>
+
+                      <div>
+                        <div className="mb-1 flex items-center justify-between">
+                          <span className="font-medium text-stone-700">
+                            HTTP headers
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setHeaderRows((prev) => [...prev, { key: "", value: "" }])
+                            }
+                            className="text-[11px] font-medium text-stone-600 hover:text-stone-900"
+                          >
+                            + Add header
+                          </button>
+                        </div>
+                        {editingServer && editingServer.header_keys.length > 0 && (
+                          <p className="mb-1.5 text-[11px] text-stone-500">
+                            Saved header keys:{" "}
+                            <span className="font-mono">
+                              {editingServer.header_keys.join(", ")}
+                            </span>
+                            . Leave empty to keep existing secrets.
+                          </p>
+                        )}
+                        <div className="space-y-1.5">
+                          {headerRows.map((row, idx) => (
+                            <div key={idx} className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={row.key}
+                                onChange={(e) =>
+                                  setHeaderRows((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, key: e.target.value } : item,
+                                    ),
+                                  )
+                                }
+                                placeholder="Authorization"
+                                className="w-2/5 rounded-lg border border-stone-200 bg-white px-2 py-1 font-mono text-[11px] focus:border-stone-400 focus:outline-none"
+                              />
+                              <input
+                                type="password"
+                                value={row.value}
+                                onChange={(e) =>
+                                  setHeaderRows((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, value: e.target.value } : item,
+                                    ),
+                                  )
+                                }
+                                placeholder="Bearer ..."
+                                className="flex-1 rounded-lg border border-stone-200 bg-white px-2 py-1 font-mono text-[11px] focus:border-stone-400 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setHeaderRows((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                aria-label="Remove header"
+                                className="rounded p-1 text-stone-400 hover:bg-stone-200 hover:text-stone-700"
+                              >
+                                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  )}
 
                   <div className="flex items-center justify-between pt-1">
                     <label className="inline-flex items-center gap-2 text-stone-700">
@@ -488,17 +670,30 @@ export function McpSettingsModal({
                             </div>
 
                             <p className="mt-1 truncate font-mono text-[11px] text-stone-500">
-                              {server.command} {server.args.join(" ")}
+                              {server.transport === "streamable_http"
+                                ? server.url
+                                : `${server.command ?? ""} ${server.args.join(" ")}`}
                             </p>
 
-                            {server.env_keys.length > 0 && (
-                              <p className="mt-0.5 text-[11px] text-stone-400">
-                                Env keys:{" "}
-                                <span className="font-mono">
-                                  {server.env_keys.join(", ")}
-                                </span>
-                              </p>
-                            )}
+                            {server.transport === "stdio" &&
+                              server.env_keys.length > 0 && (
+                                <p className="mt-0.5 text-[11px] text-stone-400">
+                                  Env keys:{" "}
+                                  <span className="font-mono">
+                                    {server.env_keys.join(", ")}
+                                  </span>
+                                </p>
+                              )}
+
+                            {server.transport === "streamable_http" &&
+                              server.header_keys.length > 0 && (
+                                <p className="mt-0.5 text-[11px] text-stone-400">
+                                  Header keys:{" "}
+                                  <span className="font-mono">
+                                    {server.header_keys.join(", ")}
+                                  </span>
+                                </p>
+                              )}
 
                             {server.error_detail && (
                               <p className="mt-1 text-[11px] text-rose-600">

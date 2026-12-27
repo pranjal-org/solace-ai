@@ -2,10 +2,11 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from solace.db.models import (
     MCP_SERVER_NAME_MAX_LENGTH,
+    MCP_SERVER_URL_MAX_LENGTH,
     MCP_TOOL_NAME_MAX_LENGTH,
     McpTransport,
     ToolCallStatus,
@@ -15,87 +16,105 @@ McpConnectionStatus = Literal["disconnected", "connecting", "connected", "error"
 ToolApprovalDecision = Literal["allow_once", "always", "deny"]
 
 
+def _normalize_string_dict(value: object) -> object:
+    """Normalize dict keys/values to strings and drop blank keys."""
+    if value is None or not isinstance(value, dict):
+        return value
+    cleaned: dict[str, str] = {}
+    for key, val in value.items():
+        key_str = str(key).strip()
+        if not key_str:
+            continue
+        cleaned[key_str] = str(val)
+    return cleaned
+
+
 class McpServerCreateRequest(BaseModel):
-    """Request payload for registering a new MCP server configuration."""
+    """Request payload for registering a ``stdio`` or ``streamable_http`` MCP server."""
 
     name: str = Field(..., min_length=1, max_length=MCP_SERVER_NAME_MAX_LENGTH)
     transport: McpTransport = "stdio"
-    command: str = Field(..., min_length=1, max_length=255)
+    command: str | None = Field(default=None, max_length=255)
     args: list[str] = Field(default_factory=list)
     env: dict[str, str] = Field(default_factory=dict)
+    url: str | None = Field(default=None, max_length=MCP_SERVER_URL_MAX_LENGTH)
+    headers: dict[str, str] = Field(default_factory=dict)
     enabled: bool = True
 
-    @field_validator("name", "command", mode="before")
+    @field_validator("name", "command", "url", mode="before")
     @classmethod
-    def strip_required_text(cls, value: object) -> object:
-        """Trim surrounding whitespace before enforcing non-empty validation."""
+    def strip_text_fields(cls, value: object) -> object:
+        """Trim surrounding whitespace; empty optional command/url become ``None``."""
         if isinstance(value, str):
-            return value.strip()
+            stripped = value.strip()
+            return stripped or None
         return value
 
     @field_validator("args", mode="before")
     @classmethod
     def validate_args(cls, value: object) -> object:
-        """Ensure command arguments are non-empty strings."""
+        """Ensure command arguments are strings."""
         if value is None:
             return []
         if not isinstance(value, list):
             return value
         return [str(item) for item in value]
 
-    @field_validator("env", mode="before")
+    @field_validator("env", "headers", mode="before")
     @classmethod
-    def validate_env(cls, value: object) -> object:
-        """Normalize env keys/values and drop blank keys."""
+    def validate_kv_dicts(cls, value: object) -> object:
+        """Normalize env/header dictionaries and drop blank keys."""
         if value is None:
             return {}
-        if not isinstance(value, dict):
-            return value
-        cleaned: dict[str, str] = {}
-        for key, val in value.items():
-            key_str = str(key).strip()
-            if not key_str:
-                continue
-            cleaned[key_str] = str(val)
-        return cleaned
+        return _normalize_string_dict(value)
+
+    @model_validator(mode="after")
+    def validate_transport_fields(self) -> "McpServerCreateRequest":
+        """Enforce transport-specific required fields."""
+        if self.transport == "stdio":
+            if not self.command:
+                raise ValueError("command is required for stdio MCP servers")
+            if self.url is not None:
+                raise ValueError("url is not allowed for stdio MCP servers")
+        elif self.transport == "streamable_http":
+            if not self.url:
+                raise ValueError("url is required for streamable_http MCP servers")
+            if self.command is not None:
+                raise ValueError("command is not allowed for streamable_http MCP servers")
+        return self
 
 
 class McpServerUpdateRequest(BaseModel):
-    """Request payload for updating an existing MCP server configuration."""
+    """Request payload for updating an existing MCP server (transport is immutable)."""
 
     name: str | None = Field(
         default=None, min_length=1, max_length=MCP_SERVER_NAME_MAX_LENGTH
     )
-    command: str | None = Field(default=None, min_length=1, max_length=255)
+    command: str | None = Field(default=None, max_length=255)
     args: list[str] | None = None
     env: dict[str, str] | None = None
+    url: str | None = Field(default=None, max_length=MCP_SERVER_URL_MAX_LENGTH)
+    headers: dict[str, str] | None = None
     enabled: bool | None = None
 
-    @field_validator("name", "command", mode="before")
+    @field_validator("name", "command", "url", mode="before")
     @classmethod
     def strip_optional_text(cls, value: object) -> object:
         """Trim surrounding whitespace when a string field is supplied."""
         if isinstance(value, str):
-            return value.strip()
+            stripped = value.strip()
+            return stripped or None
         return value
 
-    @field_validator("env", mode="before")
+    @field_validator("env", "headers", mode="before")
     @classmethod
-    def validate_optional_env(cls, value: object) -> object:
-        """Normalize env entries when supplied (None preserves existing env)."""
-        if value is None or not isinstance(value, dict):
-            return value
-        cleaned: dict[str, str] = {}
-        for key, val in value.items():
-            key_str = str(key).strip()
-            if not key_str:
-                continue
-            cleaned[key_str] = str(val)
-        return cleaned
+    def validate_optional_kv_dicts(cls, value: object) -> object:
+        """Normalize env/header entries when supplied (None preserves existing values)."""
+        return _normalize_string_dict(value)
 
 
 class McpServerResponse(BaseModel):
-    """Serialized MCP server configuration with masked secret env values."""
+    """Serialized MCP server configuration with masked secret env and header values."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -103,9 +122,11 @@ class McpServerResponse(BaseModel):
     name: str
     slug: str
     transport: McpTransport
-    command: str
+    command: str | None = None
     args: list[str]
     env_keys: list[str]
+    url: str | None = None
+    header_keys: list[str]
     enabled: bool
     status: McpConnectionStatus = "disconnected"
     tool_count: int = 0

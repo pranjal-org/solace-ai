@@ -71,15 +71,20 @@ export interface ToolCall {
   completed_at: string | null;
 }
 
-/** Configured MCP server returned by `/api/mcp/servers` (secret env values masked). */
+/** Supported MCP server transport types. */
+export type McpTransport = "stdio" | "streamable_http";
+
+/** Configured MCP server returned by `/api/mcp/servers` (secret env/header values masked). */
 export interface McpServer {
   id: string;
   name: string;
   slug: string;
-  transport: "stdio";
-  command: string;
+  transport: McpTransport;
+  command: string | null;
   args: string[];
   env_keys: string[];
+  url: string | null;
+  header_keys: string[];
   enabled: boolean;
   status: McpConnectionStatus;
   tool_count: number;
@@ -88,22 +93,26 @@ export interface McpServer {
   updated_at: string;
 }
 
-/** Request payload for registering a new MCP server. */
+/** Request payload for registering a new `stdio` or `streamable_http` MCP server. */
 export interface McpServerCreateRequest {
   name: string;
-  transport?: "stdio";
-  command: string;
-  args: string[];
-  env: Record<string, string>;
+  transport?: McpTransport;
+  command?: string | null;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string | null;
+  headers?: Record<string, string>;
   enabled?: boolean;
 }
 
-/** Request payload for updating an existing MCP server (`env` omitted preserves secrets). */
+/** Request payload for updating an existing MCP server (`env`/`headers` omitted preserves secrets). */
 export interface McpServerUpdateRequest {
   name?: string;
-  command?: string;
+  command?: string | null;
   args?: string[];
   env?: Record<string, string>;
+  url?: string | null;
+  headers?: Record<string, string>;
   enabled?: boolean;
 }
 

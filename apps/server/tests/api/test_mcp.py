@@ -81,7 +81,7 @@ async def test_mcp_server_crud_connect_tools_and_secret_masking(
     assert (await async_client.get("/api/mcp/servers")).json() == []
 
 
-async def test_mcp_endpoints_disabled_in_hosted_mode_by_default(
+async def test_mcp_hosted_mode_blocks_stdio_and_private_http_allows_https(
     test_engine: AsyncEngine,
     db_session: AsyncSession,
 ) -> None:
@@ -99,10 +99,43 @@ async def test_mcp_endpoints_disabled_in_hosted_mode_by_default(
     app.dependency_overrides[get_db_session] = _override_get_db_session
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        assert (await client.get("/api/mcp/servers")).status_code == 403
+        # Listing stays allowed so hosted users can manage HTTP MCP servers.
+        assert (await client.get("/api/mcp/servers")).status_code == 200
+
+        # Local stdio servers remain blocked with 403.
         assert (
             await client.post(
                 "/api/mcp/servers",
-                json={"name": "Blocked", "command": "echo"},
+                json={"name": "Blocked", "transport": "stdio", "command": "echo"},
             )
         ).status_code == 403
+
+        # Private/loopback HTTP URLs blocked in hosted mode (SSRF guard).
+        assert (
+            await client.post(
+                "/api/mcp/servers",
+                json={
+                    "name": "Local HTTP",
+                    "transport": "streamable_http",
+                    "url": "http://127.0.0.1:9000/mcp",
+                },
+            )
+        ).status_code == 422
+
+        # Valid HTTPS streamable_http server is accepted and masks header secrets.
+        res = await client.post(
+            "/api/mcp/servers",
+            json={
+                "name": "GitHub Remote",
+                "transport": "streamable_http",
+                "url": "https://api.githubcopilot.com/mcp/",
+                "headers": {"Authorization": "Bearer super-secret-http"},
+            },
+        )
+        assert res.status_code == 201
+        body = res.json()
+        assert body["transport"] == "streamable_http"
+        assert body["command"] is None
+        assert body["url"] == "https://api.githubcopilot.com/mcp/"
+        assert body["header_keys"] == ["Authorization"]
+        assert "super-secret-http" not in res.text

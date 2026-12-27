@@ -57,9 +57,11 @@ async def create_server(
     *,
     name: str,
     transport: str,
-    command: str,
-    args: list[str],
-    env: dict[str, str],
+    command: str | None = None,
+    args: list[str] | None = None,
+    env: dict[str, str] | None = None,
+    url: str | None = None,
+    headers: dict[str, str] | None = None,
     enabled: bool = True,
 ) -> McpServer:
     """Persist a new MCP server configuration.
@@ -67,10 +69,12 @@ async def create_server(
     Args:
         session: Active async database session.
         name: Unique human-readable server label.
-        transport: Transport protocol (currently ``stdio``).
-        command: Executable invoked to launch the server.
+        transport: Transport protocol (``stdio`` or ``streamable_http``).
+        command: Executable invoked for ``stdio`` servers.
         args: List of CLI arguments passed to ``command``.
-        env: Environment variables supplied to the subprocess.
+        env: Environment variables supplied to ``stdio`` subprocesses.
+        url: Endpoint URL for ``streamable_http`` servers.
+        headers: HTTP headers supplied to ``streamable_http`` servers.
         enabled: Whether the server is enabled for connection and tool use.
 
     Returns:
@@ -82,9 +86,11 @@ async def create_server(
         name=name,
         slug=slug,
         transport=transport,
-        command=command,
-        args=args,
-        env=env,
+        command=command if transport == "stdio" else None,
+        args=list(args or []) if transport == "stdio" else [],
+        env=dict(env or {}) if transport == "stdio" else {},
+        url=url if transport == "streamable_http" else None,
+        headers=dict(headers or {}) if transport == "streamable_http" else {},
         enabled=enabled,
         created_at=now,
         updated_at=now,
@@ -126,6 +132,8 @@ async def update_server(
     command: str | None = None,
     args: list[str] | None = None,
     env: dict[str, str] | None = None,
+    url: str | None = None,
+    headers: dict[str, str] | None = None,
     enabled: bool | None = None,
 ) -> McpServer | None:
     """Update mutable fields on an existing MCP server configuration.
@@ -134,9 +142,11 @@ async def update_server(
         session: Active async database session.
         mcp_server_id: Identifier of the server to update.
         name: Optional new display name (regenerates ``slug`` when changed).
-        command: Optional replacement executable.
-        args: Optional replacement CLI argument list.
+        command: Optional replacement executable (``stdio`` only).
+        args: Optional replacement CLI argument list (``stdio`` only).
         env: Optional replacement environment dict (``None`` preserves existing secrets).
+        url: Optional replacement endpoint URL (``streamable_http`` only).
+        headers: Optional replacement HTTP headers (``None`` preserves existing secrets).
         enabled: Optional enabled flag.
 
     Returns:
@@ -151,12 +161,18 @@ async def update_server(
         server.slug = await _generate_unique_slug(
             session, name, exclude_id=mcp_server_id
         )
-    if command is not None:
-        server.command = command
-    if args is not None:
-        server.args = args
-    if env is not None:
-        server.env = env
+    if server.transport == "stdio":
+        if command is not None:
+            server.command = command
+        if args is not None:
+            server.args = args
+        if env is not None:
+            server.env = env
+    elif server.transport == "streamable_http":
+        if url is not None:
+            server.url = url
+        if headers is not None:
+            server.headers = headers
     if enabled is not None:
         server.enabled = enabled
     server.updated_at = utc_now()

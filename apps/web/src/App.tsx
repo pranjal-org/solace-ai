@@ -54,6 +54,9 @@ export function App() {
   const mcpEnabled =
     connection.status === "connected" &&
     Boolean(connection.config.features.mcp);
+  const mcpStdioEnabled =
+    connection.status === "connected" &&
+    Boolean(connection.config.features.mcp_stdio);
 
   const threadsState = useThreads(isConnected);
   const messagesState = useThreadMessages(
@@ -150,6 +153,7 @@ export function App() {
         <McpSettingsModal
           open={mcpModalOpen}
           onClose={() => setMcpModalOpen(false)}
+          mcpStdioEnabled={mcpStdioEnabled}
           servers={mcpState.servers}
           rules={mcpState.rules}
           toolsByServerId={mcpState.toolsByServerId}

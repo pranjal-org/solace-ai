@@ -1,26 +1,75 @@
 import asyncio
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import uuid
-from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import Request
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.client.streamable_http import (
+    create_mcp_http_client,
+    streamable_http_client,
+)
 
 from solace.db.models import McpServer
 from solace.schemas.mcp import McpConnectionStatus, McpToolInfo
 
 MAX_QUALIFIED_TOOL_NAME_LENGTH = 64
 _SAFE_IDENT_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+_BLOCKED_HOSTNAMES = {"localhost", "localhost.localdomain"}
 
 
 class McpConnectionError(Exception):
     """Raised when connecting to or calling a tool on an MCP server fails."""
+
+
+def validate_http_mcp_url(url: str, *, is_hosted: bool = False) -> None:
+    """Validate an HTTP MCP server URL and enforce SSRF guardrails when hosted.
+
+    Args:
+        url: Candidate MCP server endpoint URL.
+        is_hosted: When ``True`` (``RUNTIME_MODE=hosted``), require ``https://``
+            and reject loopback, private, link-local, or reserved IP literals
+            and ``localhost`` hostnames.
+
+    Raises:
+        ValueError: If the URL is malformed or violates the active security policy.
+    """
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("MCP HTTP URL must be a valid http:// or https:// URL")
+
+    if not is_hosted:
+        return
+
+    if parsed.scheme != "https":
+        raise ValueError("MCP HTTP URL must use https:// when RUNTIME_MODE=hosted")
+
+    hostname = parsed.hostname.lower().rstrip(".")
+    if hostname in _BLOCKED_HOSTNAMES or hostname.endswith((".localhost", ".local")):
+        raise ValueError("Private or localhost MCP URLs are blocked in hosted mode")
+
+    try:
+        ip = ipaddress.ip_address(hostname)
+    except ValueError:
+        # Domain name (not an IP literal); DNS-level egress filtering belongs at proxy layer.
+        return
+
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    ):
+        raise ValueError("Private or loopback IP MCP URLs are blocked in hosted mode")
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,11 +82,12 @@ class McpToolExecutionResult:
 
 @dataclass
 class _ServerRuntime:
-    """Live background task owning one MCP ``stdio`` session and its cancel scope."""
+    """Live background task owning one MCP session (stdio or HTTP) and its cancel scope."""
 
     mcp_server_id: uuid.UUID
     server_name: str
     slug: str
+    transport: str
     status: McpConnectionStatus = "connecting"
     error_detail: str | None = None
     session: ClientSession | None = None
@@ -61,7 +111,6 @@ def qualify_tool_name(slug: str, tool_name: str) -> str:
         return candidate
 
     digest = hashlib.sha1(f"{slug}:{tool_name}".encode()).hexdigest()[:8]
-    # Reserve: "mcp__" (5) + "__" (2) + "_" (1) + digest (8) = 16 chars
     slug_part = safe_slug[:18].rstrip("_") or "srv"
     tool_budget = MAX_QUALIFIED_TOOL_NAME_LENGTH - (5 + len(slug_part) + 2 + 1 + 8)
     tool_part = safe_tool[:tool_budget].rstrip("_") or "tool"
@@ -76,7 +125,11 @@ def _format_tool_result(result: Any) -> McpToolExecutionResult:
         if isinstance(text, str):
             parts.append(text)
         else:
-            parts.append(json.dumps(item.model_dump() if hasattr(item, "model_dump") else str(item)))
+            parts.append(
+                json.dumps(
+                    item.model_dump() if hasattr(item, "model_dump") else str(item)
+                )
+            )
 
     if not parts:
         structured = getattr(result, "structured_content", None)
@@ -88,10 +141,10 @@ def _format_tool_result(result: Any) -> McpToolExecutionResult:
 
 
 class McpManager:
-    """Manages active local ``stdio`` MCP client sessions and tool discovery.
+    """Manages active ``stdio`` and ``streamable_http`` MCP client sessions.
 
     Each connected server runs inside its own dedicated asyncio task so that
-    ``anyio`` cancel scopes created by ``stdio_client`` are entered and exited
+    ``anyio`` cancel scopes created by the MCP transports are entered and exited
     within the exact same task.
     """
 
@@ -138,56 +191,82 @@ class McpManager:
                 index[tool.qualified_name] = (runtime.mcp_server_id, tool.name)
         self._tool_index = index
 
+    async def _run_connected_session(
+        self,
+        runtime: _ServerRuntime,
+        session: ClientSession,
+    ) -> None:
+        """Initialize an open MCP session, discover tools, and wait until stopped."""
+        await asyncio.wait_for(
+            session.initialize(),
+            timeout=self._default_timeout_seconds,
+        )
+        tools_result = await asyncio.wait_for(
+            session.list_tools(),
+            timeout=self._default_timeout_seconds,
+        )
+
+        discovered: list[McpToolInfo] = []
+        for tool in tools_result.tools:
+            raw_schema = getattr(tool, "input_schema", None)
+            schema = dict(raw_schema) if isinstance(raw_schema, dict) else {}
+            discovered.append(
+                McpToolInfo(
+                    mcp_server_id=runtime.mcp_server_id,
+                    server_name=runtime.server_name,
+                    name=tool.name,
+                    qualified_name=qualify_tool_name(runtime.slug, tool.name),
+                    description=tool.description or "",
+                    input_schema=schema,
+                )
+            )
+
+        runtime.session = session
+        runtime.tools = discovered
+        runtime.status = "connected"
+        runtime.error_detail = None
+        self._rebuild_tool_index()
+        runtime.ready_event.set()
+
+        # Keep the session alive until disconnect/shutdown signals stop_event.
+        await runtime.stop_event.wait()
+
     async def _run_server_session(
         self,
         runtime: _ServerRuntime,
-        params: StdioServerParameters,
+        *,
+        stdio_params: StdioServerParameters | None = None,
+        http_url: str | None = None,
+        http_headers: dict[str, str] | None = None,
     ) -> None:
-        """Own one ``stdio_client`` + ``ClientSession`` lifecycle inside a single task."""
-        exit_stack = AsyncExitStack()
-        devnull = None
+        """Own one MCP transport + ``ClientSession`` lifecycle inside a single task."""
         try:
-            # Open devnull with a real FD so captured stderr under pytest/workers works reliably.
-            devnull = open(os.devnull, "w", encoding="utf-8")
-            read_stream, write_stream = await exit_stack.enter_async_context(
-                stdio_client(params, errlog=devnull)
-            )
-            session = await exit_stack.enter_async_context(
-                ClientSession(read_stream, write_stream)
-            )
-            await asyncio.wait_for(
-                session.initialize(),
-                timeout=self._default_timeout_seconds,
-            )
-            tools_result = await asyncio.wait_for(
-                session.list_tools(),
-                timeout=self._default_timeout_seconds,
-            )
-
-            discovered: list[McpToolInfo] = []
-            for tool in tools_result.tools:
-                raw_schema = getattr(tool, "input_schema", None)
-                schema = dict(raw_schema) if isinstance(raw_schema, dict) else {}
-                discovered.append(
-                    McpToolInfo(
-                        mcp_server_id=runtime.mcp_server_id,
-                        server_name=runtime.server_name,
-                        name=tool.name,
-                        qualified_name=qualify_tool_name(runtime.slug, tool.name),
-                        description=tool.description or "",
-                        input_schema=schema,
-                    )
-                )
-
-            runtime.session = session
-            runtime.tools = discovered
-            runtime.status = "connected"
-            runtime.error_detail = None
-            self._rebuild_tool_index()
-            runtime.ready_event.set()
-
-            # Keep the session alive until disconnect/shutdown signals stop_event.
-            await runtime.stop_event.wait()
+            if runtime.transport == "stdio":
+                if stdio_params is None:
+                    raise ValueError("Missing stdio parameters")
+                # Open devnull with a real FD so captured stderr under pytest/workers works reliably.
+                with open(os.devnull, "w", encoding="utf-8") as devnull:
+                    async with stdio_client(stdio_params, errlog=devnull) as (
+                        read_stream,
+                        write_stream,
+                    ):
+                        async with ClientSession(read_stream, write_stream) as session:
+                            await self._run_connected_session(runtime, session)
+            elif runtime.transport == "streamable_http":
+                if not http_url:
+                    raise ValueError("Missing HTTP MCP URL")
+                async with create_mcp_http_client(
+                    headers=http_headers or None
+                ) as http_client:
+                    async with streamable_http_client(
+                        http_url,
+                        http_client=http_client,
+                        terminate_on_close=True,
+                    ) as (read_stream, write_stream):
+                        async with ClientSession(read_stream, write_stream) as session:
+                            await self._run_connected_session(runtime, session)
+            else:
+                raise ValueError(f"Unsupported MCP transport: {runtime.transport}")
         except Exception as exc:
             runtime.status = "error"
             runtime.error_detail = str(exc) or exc.__class__.__name__
@@ -200,46 +279,65 @@ class McpManager:
             if runtime.status == "connected":
                 runtime.status = "disconnected"
             self._rebuild_tool_index()
-            try:
-                await exit_stack.aclose()
-            except Exception:
-                # Avoid masking shutdown errors if the subprocess already exited.
-                pass
-            if devnull is not None:
-                devnull.close()
 
     async def connect_server(self, server: McpServer) -> list[McpToolInfo]:
-        """Connect to a configured ``stdio`` MCP server and discover its tools.
+        """Connect to a configured ``stdio`` or ``streamable_http`` MCP server.
 
         Replaces any existing active session for the same server ID.
 
         Args:
-            server: Persisted ``McpServer`` row to launch and handshake with.
+            server: Persisted ``McpServer`` row to connect and discover tools from.
 
         Returns:
             List of discovered ``McpToolInfo`` objects.
 
         Raises:
-            McpConnectionError: If spawning, handshake, or tool discovery fails.
+            McpConnectionError: If validation, connection, handshake, or discovery fails.
         """
         await self.disconnect_server(server.id)
 
-        merged_env = dict(os.environ)
-        merged_env.update(server.env or {})
-        params = StdioServerParameters(
-            command=server.command,
-            args=list(server.args or []),
-            env=merged_env,
-        )
+        stdio_params: StdioServerParameters | None = None
+        http_url: str | None = None
+        http_headers: dict[str, str] | None = None
+
+        if server.transport == "stdio":
+            if not server.command:
+                raise McpConnectionError(
+                    f"MCP server '{server.name}' is missing a command"
+                )
+            merged_env = dict(os.environ)
+            merged_env.update(server.env or {})
+            stdio_params = StdioServerParameters(
+                command=server.command,
+                args=list(server.args or []),
+                env=merged_env,
+            )
+        elif server.transport == "streamable_http":
+            if not server.url:
+                raise McpConnectionError(f"MCP server '{server.name}' is missing a URL")
+            try:
+                validate_http_mcp_url(server.url, is_hosted=False)
+            except ValueError as exc:
+                raise McpConnectionError(str(exc)) from exc
+            http_url = server.url
+            http_headers = dict(server.headers or {})
+        else:
+            raise McpConnectionError(f"Unsupported MCP transport: {server.transport}")
 
         runtime = _ServerRuntime(
             mcp_server_id=server.id,
             server_name=server.name,
             slug=server.slug,
+            transport=server.transport,
         )
         self._runtimes[server.id] = runtime
         runtime.task = asyncio.create_task(
-            self._run_server_session(runtime, params),
+            self._run_server_session(
+                runtime,
+                stdio_params=stdio_params,
+                http_url=http_url,
+                http_headers=http_headers,
+            ),
             name=f"mcp-server-{server.slug}",
         )
 
@@ -320,7 +418,7 @@ class McpManager:
         return _format_tool_result(result)
 
     async def close_all(self) -> None:
-        """Gracefully close all active MCP server subprocesses on app shutdown."""
+        """Gracefully close all active MCP server sessions on app shutdown."""
         server_ids = list(self._runtimes.keys())
         for mcp_server_id in server_ids:
             await self.disconnect_server(mcp_server_id)

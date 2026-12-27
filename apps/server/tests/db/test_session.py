@@ -83,6 +83,32 @@ async def test_mcp_and_tool_call_constraints(db_session: AsyncSession) -> None:
         await db_session.commit()
     await db_session.rollback()
 
+    db_session.add(
+        McpServer(
+            name="HTTP missing url",
+            slug="http_missing_url",
+            transport="streamable_http",
+            command=None,
+            url=None,
+        )
+    )
+    with pytest.raises(IntegrityError):
+        await db_session.commit()
+    await db_session.rollback()
+
+    db_session.add(
+        McpServer(
+            name="Stdio missing cmd",
+            slug="stdio_missing_cmd",
+            transport="stdio",
+            command=None,
+            url=None,
+        )
+    )
+    with pytest.raises(IntegrityError):
+        await db_session.commit()
+    await db_session.rollback()
+
     thread = Thread(title="Tool status check")
     msg = Message(role="assistant", content="")
     thread.messages.append(msg)

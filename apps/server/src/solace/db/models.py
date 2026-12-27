@@ -24,8 +24,9 @@ DEFAULT_THREAD_TITLE = "New chat"
 MessageStatus = Literal["streaming", "complete", "cancelled", "error"]
 MCP_SERVER_NAME_MAX_LENGTH = 50
 MCP_SERVER_SLUG_MAX_LENGTH = 40
+MCP_SERVER_URL_MAX_LENGTH = 2048
 MCP_TOOL_NAME_MAX_LENGTH = 128
-McpTransport = Literal["stdio"]
+McpTransport = Literal["stdio", "streamable_http"]
 ToolCallStatus = Literal[
     "pending_approval",
     "running",
@@ -134,8 +135,13 @@ class McpServer(Base):
     __tablename__ = "mcp_servers"
     __table_args__ = (
         CheckConstraint(
-            "transport IN ('stdio')",
+            "transport IN ('stdio', 'streamable_http')",
             name="ck_mcp_servers_transport",
+        ),
+        CheckConstraint(
+            "(transport = 'stdio' AND command IS NOT NULL AND url IS NULL) OR "
+            "(transport = 'streamable_http' AND url IS NOT NULL AND command IS NULL)",
+            name="ck_mcp_servers_transport_fields",
         ),
     )
 
@@ -160,7 +166,7 @@ class McpServer(Base):
         default="stdio",
         server_default="stdio",
     )
-    command: Mapped[str] = mapped_column(String(255), nullable=False)
+    command: Mapped[str | None] = mapped_column(String(255), nullable=True)
     args: Mapped[list[str]] = mapped_column(
         JSON,
         nullable=False,
@@ -170,6 +176,16 @@ class McpServer(Base):
         JSON,
         nullable=False,
         default=dict,
+    )
+    url: Mapped[str | None] = mapped_column(
+        String(MCP_SERVER_URL_MAX_LENGTH),
+        nullable=True,
+    )
+    headers: Mapped[dict[str, str]] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict,
+        server_default="{}",
     )
     enabled: Mapped[bool] = mapped_column(
         Boolean,

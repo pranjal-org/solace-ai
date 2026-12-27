@@ -77,7 +77,11 @@ class Settings(BaseSettings):
     @property
     def public_features(self) -> dict[str, bool]:
         """Non-secret capability flags advertised to web and desktop clients."""
-        return {"mcp": self.local_mcp_enabled}
+        return {
+            "mcp": True,
+            "mcp_stdio": self.local_mcp_enabled,
+            "mcp_http": True,
+        }
 
 
 @lru_cache

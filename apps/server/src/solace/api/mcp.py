@@ -18,14 +18,19 @@ from solace.services.mcp_manager import (
     McpConnectionError,
     McpManager,
     get_mcp_manager,
+    validate_http_mcp_url,
 )
 
 router = APIRouter(prefix="/api/mcp", tags=["mcp"])
 
 
+def _get_settings(http_request: Request) -> Settings:
+    return getattr(http_request.app.state, "settings", None) or get_settings()
+
+
 def _require_local_mcp_enabled(http_request: Request) -> None:
-    """Block local ``stdio`` MCP management endpoints when disabled (e.g., hosted mode)."""
-    cfg: Settings = getattr(http_request.app.state, "settings", None) or get_settings()
+    """Block local ``stdio`` MCP actions when disabled (e.g., hosted mode)."""
+    cfg = _get_settings(http_request)
     if not cfg.local_mcp_enabled:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -33,11 +38,23 @@ def _require_local_mcp_enabled(http_request: Request) -> None:
         )
 
 
+def _validate_http_url_or_422(http_request: Request, url: str) -> None:
+    """Validate HTTP MCP URL against the active SSRF policy or raise 422."""
+    cfg = _get_settings(http_request)
+    try:
+        validate_http_mcp_url(url, is_hosted=cfg.runtime_mode == "hosted")
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+
+
 def _to_server_response(
     server: McpServer,
     mcp_manager: McpManager,
 ) -> McpServerResponse:
-    """Serialize an ``McpServer`` row with live status and masked env key names."""
+    """Serialize an ``McpServer`` row with live status and masked secret keys."""
     live_status, tool_count, error_detail = mcp_manager.get_status(server.id)
     return McpServerResponse(
         id=server.id,
@@ -47,6 +64,8 @@ def _to_server_response(
         command=server.command,
         args=list(server.args or []),
         env_keys=sorted((server.env or {}).keys()),
+        url=server.url,
+        header_keys=sorted((server.headers or {}).keys()),
         enabled=server.enabled,
         status=live_status,
         tool_count=tool_count,
@@ -58,12 +77,10 @@ def _to_server_response(
 
 @router.get("/servers", response_model=list[McpServerResponse])
 async def list_mcp_servers(
-    http_request: Request,
     session: AsyncSession = Depends(get_db_session),
     mcp_manager: McpManager = Depends(get_mcp_manager),
 ) -> list[McpServerResponse]:
-    """List all configured MCP servers with live connection status and masked env keys."""
-    _require_local_mcp_enabled(http_request)
+    """List configured MCP servers with live status and masked env/header keys."""
     servers = await mcp_repo.list_servers(session)
     return [_to_server_response(server, mcp_manager) for server in servers]
 
@@ -79,8 +96,12 @@ async def create_mcp_server(
     session: AsyncSession = Depends(get_db_session),
     mcp_manager: McpManager = Depends(get_mcp_manager),
 ) -> McpServerResponse:
-    """Register a new local ``stdio`` MCP server configuration."""
-    _require_local_mcp_enabled(http_request)
+    """Register a new ``stdio`` or ``streamable_http`` MCP server configuration."""
+    if request.transport == "stdio":
+        _require_local_mcp_enabled(http_request)
+    elif request.transport == "streamable_http" and request.url is not None:
+        _validate_http_url_or_422(http_request, request.url)
+
     if await mcp_repo.get_server_by_name(session, request.name) is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -93,6 +114,8 @@ async def create_mcp_server(
         command=request.command,
         args=request.args,
         env=request.env,
+        url=request.url,
+        headers=request.headers,
         enabled=request.enabled,
     )
     return _to_server_response(server, mcp_manager)
@@ -106,14 +129,18 @@ async def update_mcp_server(
     session: AsyncSession = Depends(get_db_session),
     mcp_manager: McpManager = Depends(get_mcp_manager),
 ) -> McpServerResponse:
-    """Update an MCP server configuration and disconnect if disabled or modified."""
-    _require_local_mcp_enabled(http_request)
+    """Update an MCP server configuration and disconnect if disabled."""
     existing = await mcp_repo.get_server(session, mcp_server_id)
     if existing is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="MCP server not found",
         )
+    if existing.transport == "stdio":
+        _require_local_mcp_enabled(http_request)
+    elif existing.transport == "streamable_http" and request.url is not None:
+        _validate_http_url_or_422(http_request, request.url)
+
     if request.name is not None and request.name != existing.name:
         conflict = await mcp_repo.get_server_by_name(session, request.name)
         if conflict is not None and conflict.id != mcp_server_id:
@@ -129,6 +156,8 @@ async def update_mcp_server(
         command=request.command,
         args=request.args,
         env=request.env,
+        url=request.url,
+        headers=request.headers,
         enabled=request.enabled,
     )
     assert updated is not None
@@ -146,14 +175,17 @@ async def delete_mcp_server(
     mcp_manager: McpManager = Depends(get_mcp_manager),
 ) -> Response:
     """Disconnect and delete an MCP server configuration (cascading saved rules)."""
-    _require_local_mcp_enabled(http_request)
-    await mcp_manager.disconnect_server(mcp_server_id)
-    deleted = await mcp_repo.delete_server(session, mcp_server_id)
-    if not deleted:
+    existing = await mcp_repo.get_server(session, mcp_server_id)
+    if existing is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="MCP server not found",
         )
+    if existing.transport == "stdio":
+        _require_local_mcp_enabled(http_request)
+
+    await mcp_manager.disconnect_server(mcp_server_id)
+    await mcp_repo.delete_server(session, mcp_server_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -164,14 +196,18 @@ async def connect_mcp_server(
     session: AsyncSession = Depends(get_db_session),
     mcp_manager: McpManager = Depends(get_mcp_manager),
 ) -> McpServerResponse:
-    """Launch the MCP server subprocess, run handshake, and discover tools."""
-    _require_local_mcp_enabled(http_request)
+    """Connect to the MCP server, perform handshake, and discover tools."""
     server = await mcp_repo.get_server(session, mcp_server_id)
     if server is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="MCP server not found",
         )
+    if server.transport == "stdio":
+        _require_local_mcp_enabled(http_request)
+    elif server.transport == "streamable_http" and server.url is not None:
+        _validate_http_url_or_422(http_request, server.url)
+
     try:
         await mcp_manager.connect_server(server)
     except McpConnectionError as exc:
@@ -185,12 +221,10 @@ async def connect_mcp_server(
 @router.post("/servers/{mcp_server_id}/disconnect", response_model=McpServerResponse)
 async def disconnect_mcp_server(
     mcp_server_id: uuid.UUID,
-    http_request: Request,
     session: AsyncSession = Depends(get_db_session),
     mcp_manager: McpManager = Depends(get_mcp_manager),
 ) -> McpServerResponse:
-    """Stop the running MCP server subprocess without deleting its config."""
-    _require_local_mcp_enabled(http_request)
+    """Stop the active MCP server session without deleting its config."""
     server = await mcp_repo.get_server(session, mcp_server_id)
     if server is None:
         raise HTTPException(
@@ -204,12 +238,10 @@ async def disconnect_mcp_server(
 @router.get("/servers/{mcp_server_id}/tools", response_model=list[McpToolInfo])
 async def list_mcp_server_tools(
     mcp_server_id: uuid.UUID,
-    http_request: Request,
     session: AsyncSession = Depends(get_db_session),
     mcp_manager: McpManager = Depends(get_mcp_manager),
 ) -> list[McpToolInfo]:
     """Return tools discovered on a connected MCP server."""
-    _require_local_mcp_enabled(http_request)
     server = await mcp_repo.get_server(session, mcp_server_id)
     if server is None:
         raise HTTPException(
@@ -221,22 +253,18 @@ async def list_mcp_server_tools(
 
 @router.get("/rules", response_model=list[ToolApprovalRuleResponse])
 async def list_tool_approval_rules(
-    http_request: Request,
     session: AsyncSession = Depends(get_db_session),
 ) -> list[ToolApprovalRuleResponse]:
     """List all saved 'Always allow' tool approval rules."""
-    _require_local_mcp_enabled(http_request)
     return await mcp_repo.list_approval_rules(session)
 
 
 @router.delete("/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_tool_approval_rule(
     rule_id: uuid.UUID,
-    http_request: Request,
     session: AsyncSession = Depends(get_db_session),
 ) -> Response:
     """Revoke a saved 'Always allow' tool approval rule."""
-    _require_local_mcp_enabled(http_request)
     deleted = await mcp_repo.delete_approval_rule(session, rule_id)
     if not deleted:
         raise HTTPException(

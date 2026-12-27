@@ -246,8 +246,8 @@ async def stream_thread_message(
             run_registry=run_registry,
             session_factory=session_factory,
             sanitize_errors=cfg.runtime_mode == "hosted",
-            mcp_manager=mcp_manager if cfg.local_mcp_enabled else None,
-            approval_registry=approval_registry if cfg.local_mcp_enabled else None,
+            mcp_manager=mcp_manager,
+            approval_registry=approval_registry,
             max_tool_iterations=cfg.mcp_max_tool_iterations,
             tool_timeout_seconds=cfg.mcp_tool_timeout_seconds,
         ):

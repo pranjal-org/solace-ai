@@ -8,7 +8,12 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RestoredDraft } from "../hooks/useChatStream";
-import { API_BASE_URL, type Message, type Thread } from "../lib/api";
+import {
+  API_BASE_URL,
+  type Message,
+  type Thread,
+  type ToolApprovalDecision,
+} from "../lib/api";
 import { ChatComposer } from "./ChatComposer";
 import { EmptyState } from "./EmptyState";
 import { MessageBubble } from "./MessageBubble";
@@ -30,9 +35,16 @@ interface ThreadViewProps {
   streamingMessageId: string | null;
   streamError: string | null;
   errorByMessageId: Record<string, string>;
+  pendingApprovalsByToolCallId: Record<string, string>;
+  submittingApprovalId: string | null;
   restoredDraft: RestoredDraft | null;
   onSendMessage: (content: string) => Promise<boolean>;
   onStopStream: () => Promise<void>;
+  onApproveToolCall: (
+    toolCallId: string,
+    approvalId: string,
+    decision: ToolApprovalDecision,
+  ) => Promise<void>;
   onDismissStreamError: () => void;
   onClearRestoredDraft: () => void;
 }
@@ -56,9 +68,12 @@ export function ThreadView({
   streamingMessageId,
   streamError,
   errorByMessageId,
+  pendingApprovalsByToolCallId,
+  submittingApprovalId,
   restoredDraft,
   onSendMessage,
   onStopStream,
+  onApproveToolCall,
   onDismissStreamError,
   onClearRestoredDraft,
 }: ThreadViewProps) {
@@ -224,6 +239,9 @@ export function ThreadView({
                   message.status === "streaming")
               }
               errorDetail={errorByMessageId[message.id]}
+              pendingApprovalsByToolCallId={pendingApprovalsByToolCallId}
+              submittingApprovalId={submittingApprovalId}
+              onApproveToolCall={onApproveToolCall}
             />
           ))}
         </div>

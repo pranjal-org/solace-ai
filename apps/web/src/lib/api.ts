@@ -37,6 +37,102 @@ export interface ThreadListResponse {
 /** Lifecycle status recorded on a persisted message. */
 export type MessageStatus = "streaming" | "complete" | "cancelled" | "error";
 
+/** Connection status reported for a configured MCP server. */
+export type McpConnectionStatus =
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "error";
+
+/** Lifecycle status recorded on an MCP tool call. */
+export type ToolCallStatus =
+  | "pending_approval"
+  | "running"
+  | "complete"
+  | "denied"
+  | "error"
+  | "cancelled";
+
+/** Decision submitted for a pending tool approval prompt. */
+export type ToolApprovalDecision = "allow_once" | "always" | "deny";
+
+/** Serialized audit record for an MCP tool call attached to a message. */
+export interface ToolCall {
+  id: string;
+  message_id: string;
+  mcp_server_id: string | null;
+  server_name: string;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  status: ToolCallStatus;
+  result: string | null;
+  error_detail: string | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
+/** Configured MCP server returned by `/api/mcp/servers` (secret env values masked). */
+export interface McpServer {
+  id: string;
+  name: string;
+  slug: string;
+  transport: "stdio";
+  command: string;
+  args: string[];
+  env_keys: string[];
+  enabled: boolean;
+  status: McpConnectionStatus;
+  tool_count: number;
+  error_detail: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Request payload for registering a new MCP server. */
+export interface McpServerCreateRequest {
+  name: string;
+  transport?: "stdio";
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  enabled?: boolean;
+}
+
+/** Request payload for updating an existing MCP server (`env` omitted preserves secrets). */
+export interface McpServerUpdateRequest {
+  name?: string;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  enabled?: boolean;
+}
+
+/** Metadata and JSON Schema for a tool discovered on an MCP server. */
+export interface McpToolInfo {
+  mcp_server_id: string;
+  server_name: string;
+  name: string;
+  qualified_name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+}
+
+/** Saved 'Always allow' rule for a `(mcp_server_id, tool_name)` pair. */
+export interface ToolApprovalRule {
+  id: string;
+  mcp_server_id: string;
+  server_name: string;
+  tool_name: string;
+  created_at: string;
+}
+
+/** Response confirming a tool approval decision was accepted. */
+export interface ToolApprovalDecisionResponse {
+  approval_id: string;
+  tool_call_id: string;
+  decision: ToolApprovalDecision;
+}
+
 /** Serialized representation of a single user or assistant message. */
 export interface Message {
   id: string;
@@ -50,6 +146,7 @@ export interface Message {
   output_tokens: number | null;
   thinking_tokens: number | null;
   estimated_cost_usd: number | null;
+  tool_calls?: ToolCall[];
   created_at: string;
 }
 
@@ -123,6 +220,38 @@ export type StreamEvent =
       data: UsageEventData;
     }
   | {
+      event: "tool_approval_required";
+      data: {
+        approval_id: string;
+        tool_call_id: string;
+        message_id: string;
+        mcp_server_id: string;
+        server_name: string;
+        tool_name: string;
+        arguments: Record<string, unknown>;
+      };
+    }
+  | {
+      event: "tool_call_started";
+      data: {
+        tool_call_id: string;
+        message_id: string;
+        server_name: string;
+        tool_name: string;
+        arguments: Record<string, unknown>;
+      };
+    }
+  | {
+      event: "tool_call_completed";
+      data: {
+        tool_call_id: string;
+        message_id: string;
+        status: ToolCallStatus;
+        result: string | null;
+        error_detail: string | null;
+      };
+    }
+  | {
       event: "done";
       data: {
         run_id: string;
@@ -145,6 +274,9 @@ const KNOWN_STREAM_EVENTS = new Set<StreamEvent["event"]>([
   "thinking_delta",
   "text_delta",
   "usage",
+  "tool_approval_required",
+  "tool_call_started",
+  "tool_call_completed",
   "done",
   "error",
 ]);
@@ -404,6 +536,91 @@ export function getThreadUsage(
   return fetchJson<ThreadUsageResponse>(`/api/threads/${threadId}/usage`, {
     signal,
   });
+}
+
+/** List all configured MCP servers with live connection status and masked env keys. */
+export function listMcpServers(signal?: AbortSignal): Promise<McpServer[]> {
+  return fetchJson<McpServer[]>("/api/mcp/servers", { signal });
+}
+
+/** Register a new local `stdio` MCP server configuration. */
+export function createMcpServer(
+  request: McpServerCreateRequest,
+): Promise<McpServer> {
+  return fetchJson<McpServer>("/api/mcp/servers", {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}
+
+/** Update an existing MCP server configuration. */
+export function updateMcpServer(
+  mcpServerId: string,
+  request: McpServerUpdateRequest,
+): Promise<McpServer> {
+  return fetchJson<McpServer>(`/api/mcp/servers/${mcpServerId}`, {
+    method: "PATCH",
+    body: JSON.stringify(request),
+  });
+}
+
+/** Disconnect and delete an MCP server configuration. */
+export function deleteMcpServer(mcpServerId: string): Promise<void> {
+  return fetchJson<void>(`/api/mcp/servers/${mcpServerId}`, {
+    method: "DELETE",
+  });
+}
+
+/** Launch an MCP server subprocess, run handshake, and discover its tools. */
+export function connectMcpServer(mcpServerId: string): Promise<McpServer> {
+  return fetchJson<McpServer>(`/api/mcp/servers/${mcpServerId}/connect`, {
+    method: "POST",
+  });
+}
+
+/** Stop a running MCP server subprocess without deleting its configuration. */
+export function disconnectMcpServer(mcpServerId: string): Promise<McpServer> {
+  return fetchJson<McpServer>(`/api/mcp/servers/${mcpServerId}/disconnect`, {
+    method: "POST",
+  });
+}
+
+/** List tools discovered on a connected MCP server. */
+export function listMcpServerTools(
+  mcpServerId: string,
+  signal?: AbortSignal,
+): Promise<McpToolInfo[]> {
+  return fetchJson<McpToolInfo[]>(`/api/mcp/servers/${mcpServerId}/tools`, {
+    signal,
+  });
+}
+
+/** List all saved 'Always allow' tool approval rules. */
+export function listToolApprovalRules(
+  signal?: AbortSignal,
+): Promise<ToolApprovalRule[]> {
+  return fetchJson<ToolApprovalRule[]>("/api/mcp/rules", { signal });
+}
+
+/** Revoke a saved 'Always allow' tool approval rule. */
+export function deleteToolApprovalRule(ruleId: string): Promise<void> {
+  return fetchJson<void>(`/api/mcp/rules/${ruleId}`, {
+    method: "DELETE",
+  });
+}
+
+/** Submit a decision (`allow_once` | `always` | `deny`) for a pending tool call. */
+export function submitToolApproval(
+  approvalId: string,
+  decision: ToolApprovalDecision,
+): Promise<ToolApprovalDecisionResponse> {
+  return fetchJson<ToolApprovalDecisionResponse>(
+    `/api/approvals/${approvalId}`,
+    {
+      method: "POST",
+      body: JSON.stringify({ decision }),
+    },
+  );
 }
 
 export { API_BASE_URL };

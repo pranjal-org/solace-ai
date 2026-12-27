@@ -1,21 +1,34 @@
-import type { Message } from "../lib/api";
+import type { Message, ToolApprovalDecision } from "../lib/api";
 import { MarkdownContent } from "./MarkdownContent";
 import { ThinkingBlock } from "./ThinkingBlock";
+import { ToolApprovalCard } from "./ToolApprovalCard";
+import { ToolCallCard } from "./ToolCallCard";
 
 interface MessageBubbleProps {
   message: Message;
   isStreaming: boolean;
   errorDetail?: string;
+  pendingApprovalsByToolCallId: Record<string, string>;
+  submittingApprovalId: string | null;
+  onApproveToolCall: (
+    toolCallId: string,
+    approvalId: string,
+    decision: ToolApprovalDecision,
+  ) => Promise<void>;
 }
 
 /**
  * Renders a single user or assistant chat message, including collapsible
- * Thinking output, live streaming indicator, and terminal status badges.
+ * Thinking output, inline MCP tool approvals, collapsible tool call cards,
+ * Markdown content, live streaming indicator, and terminal status badges.
  */
 export function MessageBubble({
   message,
   isStreaming,
   errorDetail,
+  pendingApprovalsByToolCallId,
+  submittingApprovalId,
+  onApproveToolCall,
 }: MessageBubbleProps) {
   const isUser = message.role === "user";
 
@@ -29,9 +42,12 @@ export function MessageBubble({
     );
   }
 
+  const toolCalls = message.tool_calls ?? [];
+  const hasToolCalls = toolCalls.length > 0;
   const hasThinking = Boolean(message.thinking);
   const hasContent = message.content.length > 0;
-  const showWaitingIndicator = isStreaming && !hasThinking && !hasContent;
+  const showWaitingIndicator =
+    isStreaming && !hasThinking && !hasToolCalls && !hasContent;
 
   return (
     <article className="flex flex-col items-start">
@@ -42,6 +58,26 @@ export function MessageBubble({
             isStreaming={isStreaming}
             hasContent={hasContent}
           />
+        )}
+
+        {hasToolCalls && (
+          <div className="mb-1">
+            {toolCalls.map((toolCall) => {
+              const approvalId = pendingApprovalsByToolCallId[toolCall.id];
+              if (toolCall.status === "pending_approval" && approvalId) {
+                return (
+                  <ToolApprovalCard
+                    key={toolCall.id}
+                    toolCall={toolCall}
+                    approvalId={approvalId}
+                    submitting={submittingApprovalId === approvalId}
+                    onDecide={onApproveToolCall}
+                  />
+                );
+              }
+              return <ToolCallCard key={toolCall.id} toolCall={toolCall} />;
+            })}
+          </div>
         )}
 
         {showWaitingIndicator ? (
@@ -62,6 +98,7 @@ export function MessageBubble({
           </div>
         ) : (
           !isStreaming &&
+          !hasToolCalls &&
           message.status !== "cancelled" &&
           message.status !== "error" && (
             <span className="italic text-stone-400">(empty message)</span>

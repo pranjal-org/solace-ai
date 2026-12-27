@@ -1,4 +1,4 @@
-import { AlertCircle, MessageSquarePlus, Plus, X } from "lucide-react";
+import { AlertCircle, MessageSquarePlus, Plus, Wrench, X } from "lucide-react";
 import type { Thread } from "../lib/api";
 import { EmptyState } from "./EmptyState";
 import { ThreadListItem } from "./ThreadListItem";
@@ -21,6 +21,9 @@ interface SidebarProps {
   onDeleteThread: (threadId: string) => Promise<boolean>;
   onRetry: () => void;
   onDismissMutationError: () => void;
+  mcpEnabled: boolean;
+  connectedToolCount: number;
+  onOpenMcpSettings: () => void;
 }
 
 /** Collapsible left workspace sidebar containing thread search, creation, and management. */
@@ -41,6 +44,9 @@ export function Sidebar({
   onDeleteThread,
   onRetry,
   onDismissMutationError,
+  mcpEnabled,
+  connectedToolCount,
+  onOpenMcpSettings,
 }: SidebarProps) {
   if (!open) {
     return null;
@@ -165,6 +171,26 @@ export function Sidebar({
           </ul>
         )}
       </div>
+
+      {mcpEnabled && connected && (
+        <div className="border-t border-stone-200/80 p-2">
+          <button
+            type="button"
+            onClick={onOpenMcpSettings}
+            className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium text-stone-700 transition hover:bg-stone-200/60 hover:text-stone-900"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Wrench className="h-3.5 w-3.5 text-stone-500" aria-hidden="true" />
+              Tools / MCP
+            </span>
+            {connectedToolCount > 0 && (
+              <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-700">
+                {connectedToolCount}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

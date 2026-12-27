@@ -2,8 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type Message,
   type Thread,
+  type ToolApprovalDecision,
+  type ToolCall,
   cancelRun,
   streamThreadMessage,
+  submitToolApproval,
 } from "../lib/api";
 import type { CreateThreadOptions } from "./useThreads";
 
@@ -28,6 +31,7 @@ export interface UseChatStreamOptions {
   removeMessages: (messageIds: string[]) => void;
   skipNextFetchFor: (threadId: string) => void;
   onUsageUpdated?: () => void;
+  onApprovalRuleSaved?: () => void;
 }
 
 /** Return shape of the `useChatStream` hook. */
@@ -37,9 +41,16 @@ export interface UseChatStreamResult {
   streamingMessageId: string | null;
   streamError: string | null;
   errorByMessageId: Record<string, string>;
+  pendingApprovalsByToolCallId: Record<string, string>;
+  submittingApprovalId: string | null;
   restoredDraft: RestoredDraft | null;
   sendMessage: (content: string) => Promise<boolean>;
   stopStream: () => Promise<void>;
+  approveToolCall: (
+    toolCallId: string,
+    approvalId: string,
+    decision: ToolApprovalDecision,
+  ) => Promise<void>;
   dismissStreamError: () => void;
   clearRestoredDraft: () => void;
 }
@@ -59,10 +70,25 @@ function toErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+function upsertToolCall(
+  existing: ToolCall[] | undefined,
+  next: ToolCall,
+): ToolCall[] {
+  const list = existing ?? [];
+  const index = list.findIndex((item) => item.id === next.id);
+  if (index === -1) {
+    return [...list, next];
+  }
+  const updated = [...list];
+  updated[index] = { ...list[index], ...next };
+  return updated;
+}
+
 /**
  * Manage the lifecycle of a live SSE assistant turn, including optimistic
  * message insertion, auto-create on first send, Thinking/text delta streaming,
- * auto-title propagation, pre-stream rollback, and cancellation.
+ * MCP tool call events, inline tool approval submission, auto-title
+ * propagation, pre-stream rollback, and cancellation.
  */
 export function useChatStream({
   activeThreadId,
@@ -75,6 +101,7 @@ export function useChatStream({
   removeMessages,
   skipNextFetchFor,
   onUsageUpdated,
+  onApprovalRuleSaved,
 }: UseChatStreamOptions): UseChatStreamResult {
   const [isStreaming, setIsStreaming] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
@@ -85,6 +112,11 @@ export function useChatStream({
   const [errorByMessageId, setErrorByMessageId] = useState<
     Record<string, string>
   >({});
+  const [pendingApprovalsByToolCallId, setPendingApprovalsByToolCallId] =
+    useState<Record<string, string>>({});
+  const [submittingApprovalId, setSubmittingApprovalId] = useState<
+    string | null
+  >(null);
   const [restoredDraft, setRestoredDraft] = useState<RestoredDraft | null>(
     null,
   );
@@ -119,6 +151,8 @@ export function useChatStream({
       setIsStreaming(false);
       setIsStopping(false);
       setStreamingMessageId(null);
+      setPendingApprovalsByToolCallId({});
+      setSubmittingApprovalId(null);
     }
   }, []);
 
@@ -162,6 +196,40 @@ export function useChatStream({
     }
   }, []);
 
+  const approveToolCall = useCallback(
+    async (
+      toolCallId: string,
+      approvalId: string,
+      decision: ToolApprovalDecision,
+    ) => {
+      setSubmittingApprovalId(approvalId);
+      setStreamError(null);
+      try {
+        await submitToolApproval(approvalId, decision);
+        if (decision === "always") {
+          onApprovalRuleSaved?.();
+        }
+        setPendingApprovalsByToolCallId((prev) => {
+          if (!(toolCallId in prev)) {
+            return prev;
+          }
+          const next = { ...prev };
+          delete next[toolCallId];
+          return next;
+        });
+      } catch (err) {
+        setStreamError(
+          toErrorMessage(err, "Unable to submit tool approval decision."),
+        );
+      } finally {
+        if (isMountedRef.current) {
+          setSubmittingApprovalId(null);
+        }
+      }
+    },
+    [onApprovalRuleSaved],
+  );
+
   const sendMessage = useCallback(
     async (rawContent: string): Promise<boolean> => {
       const content = rawContent.trim();
@@ -170,6 +238,7 @@ export function useChatStream({
       }
 
       setStreamError(null);
+      setPendingApprovalsByToolCallId({});
       stopRequestedRef.current = false;
 
       let targetThreadId = activeThreadId;
@@ -210,6 +279,7 @@ export function useChatStream({
         output_tokens: null,
         thinking_tokens: null,
         estimated_cost_usd: null,
+        tool_calls: [],
         created_at: now,
       };
 
@@ -225,6 +295,7 @@ export function useChatStream({
         output_tokens: null,
         thinking_tokens: null,
         estimated_cost_usd: null,
+        tool_calls: [],
         created_at: now,
       };
 
@@ -290,6 +361,86 @@ export function useChatStream({
                   ...msg,
                   content: msg.content + event.data.delta,
                 }));
+                break;
+              }
+              case "tool_approval_required": {
+                const data = event.data;
+                const toolCall: ToolCall = {
+                  id: data.tool_call_id,
+                  message_id: data.message_id,
+                  mcp_server_id: data.mcp_server_id,
+                  server_name: data.server_name,
+                  tool_name: data.tool_name,
+                  arguments: data.arguments,
+                  status: "pending_approval",
+                  result: null,
+                  error_detail: null,
+                  created_at: new Date().toISOString(),
+                  completed_at: null,
+                };
+                updateMessage(data.message_id, (msg) => ({
+                  ...msg,
+                  tool_calls: upsertToolCall(msg.tool_calls, toolCall),
+                }));
+                setPendingApprovalsByToolCallId((prev) => ({
+                  ...prev,
+                  [data.tool_call_id]: data.approval_id,
+                }));
+                break;
+              }
+              case "tool_call_started": {
+                const data = event.data;
+                const toolCall: ToolCall = {
+                  id: data.tool_call_id,
+                  message_id: data.message_id,
+                  mcp_server_id: null,
+                  server_name: data.server_name,
+                  tool_name: data.tool_name,
+                  arguments: data.arguments,
+                  status: "running",
+                  result: null,
+                  error_detail: null,
+                  created_at: new Date().toISOString(),
+                  completed_at: null,
+                };
+                updateMessage(data.message_id, (msg) => ({
+                  ...msg,
+                  tool_calls: upsertToolCall(msg.tool_calls, toolCall),
+                }));
+                setPendingApprovalsByToolCallId((prev) => {
+                  if (!(data.tool_call_id in prev)) {
+                    return prev;
+                  }
+                  const next = { ...prev };
+                  delete next[data.tool_call_id];
+                  return next;
+                });
+                break;
+              }
+              case "tool_call_completed": {
+                const data = event.data;
+                updateMessage(data.message_id, (msg) => ({
+                  ...msg,
+                  tool_calls: (msg.tool_calls ?? []).map((item) =>
+                    item.id === data.tool_call_id
+                      ? {
+                          ...item,
+                          status: data.status,
+                          result: data.result,
+                          error_detail: data.error_detail,
+                          completed_at: new Date().toISOString(),
+                        }
+                      : item,
+                  ),
+                }));
+                setPendingApprovalsByToolCallId((prev) => {
+                  if (!(data.tool_call_id in prev)) {
+                    return prev;
+                  }
+                  const next = { ...prev };
+                  delete next[data.tool_call_id];
+                  return next;
+                });
                 break;
               }
               case "usage": {
@@ -365,6 +516,8 @@ export function useChatStream({
           setIsStreaming(false);
           setIsStopping(false);
           setStreamingMessageId(null);
+          setPendingApprovalsByToolCallId({});
+          setSubmittingApprovalId(null);
         }
       }
     },
@@ -396,9 +549,12 @@ export function useChatStream({
     streamingMessageId,
     streamError,
     errorByMessageId,
+    pendingApprovalsByToolCallId,
+    submittingApprovalId,
     restoredDraft,
     sendMessage,
     stopStream,
+    approveToolCall,
     dismissStreamError,
     clearRestoredDraft,
   };

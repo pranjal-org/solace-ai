@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChatHeader } from "./components/ChatHeader";
+import { McpSettingsModal } from "./components/McpSettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { ThreadView } from "./components/ThreadView";
 import { useChatStream } from "./hooks/useChatStream";
+import { useMcpServers } from "./hooks/useMcpServers";
 import { useThreadMessages } from "./hooks/useThreadMessages";
 import { useThreads } from "./hooks/useThreads";
 import { useThreadUsage } from "./hooks/useThreadUsage";
@@ -13,13 +15,14 @@ type ConnectionState =
   | { status: "connected"; config: ConfigResponse }
   | { status: "error"; message: string };
 
-/** Root solace-ai workspace shell combining sidebar, header, and streaming thread view. */
+/** Root solace-ai workspace shell combining sidebar, header, MCP modal, and streaming thread view. */
 export function App() {
   const [connection, setConnection] = useState<ConnectionState>({
     status: "loading",
   });
   const [connectionAttempt, setConnectionAttempt] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mcpModalOpen, setMcpModalOpen] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -48,15 +51,17 @@ export function App() {
   }, [connectionAttempt]);
 
   const isConnected = connection.status === "connected";
+  const mcpEnabled =
+    connection.status === "connected" &&
+    Boolean(connection.config.features.mcp);
+
   const threadsState = useThreads(isConnected);
   const messagesState = useThreadMessages(
     threadsState.activeThreadId,
     isConnected,
   );
-  const usageState = useThreadUsage(
-    threadsState.activeThreadId,
-    isConnected,
-  );
+  const usageState = useThreadUsage(threadsState.activeThreadId, isConnected);
+  const mcpState = useMcpServers(mcpEnabled);
   const streamState = useChatStream({
     activeThreadId: threadsState.activeThreadId,
     connected: isConnected,
@@ -68,6 +73,7 @@ export function App() {
     removeMessages: messagesState.removeMessages,
     skipNextFetchFor: messagesState.skipNextFetchFor,
     onUsageUpdated: usageState.refreshUsage,
+    onApprovalRuleSaved: mcpState.refresh,
   });
 
   const handleRetryConnection = useCallback(() => {
@@ -97,6 +103,9 @@ export function App() {
         onDeleteThread={threadsState.removeThread}
         onRetry={threadsState.refreshThreads}
         onDismissMutationError={threadsState.dismissMutationError}
+        mcpEnabled={mcpEnabled}
+        connectedToolCount={mcpState.connectedToolCount}
+        onOpenMcpSettings={() => setMcpModalOpen(true)}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -126,13 +135,37 @@ export function App() {
           streamingMessageId={streamState.streamingMessageId}
           streamError={streamState.streamError}
           errorByMessageId={streamState.errorByMessageId}
+          pendingApprovalsByToolCallId={streamState.pendingApprovalsByToolCallId}
+          submittingApprovalId={streamState.submittingApprovalId}
           restoredDraft={streamState.restoredDraft}
           onSendMessage={streamState.sendMessage}
           onStopStream={streamState.stopStream}
+          onApproveToolCall={streamState.approveToolCall}
           onDismissStreamError={streamState.dismissStreamError}
           onClearRestoredDraft={streamState.clearRestoredDraft}
         />
       </div>
+
+      {mcpEnabled && (
+        <McpSettingsModal
+          open={mcpModalOpen}
+          onClose={() => setMcpModalOpen(false)}
+          servers={mcpState.servers}
+          rules={mcpState.rules}
+          toolsByServerId={mcpState.toolsByServerId}
+          loading={mcpState.loading}
+          busyServerId={mcpState.busyServerId}
+          error={mcpState.error}
+          onAddServer={mcpState.addServer}
+          onEditServer={mcpState.editServer}
+          onRemoveServer={mcpState.removeServer}
+          onConnectServer={mcpState.connectServer}
+          onDisconnectServer={mcpState.disconnectServer}
+          onLoadServerTools={mcpState.loadServerTools}
+          onRevokeRule={mcpState.revokeRule}
+          onDismissError={mcpState.dismissError}
+        />
+      )}
     </div>
   );
 }

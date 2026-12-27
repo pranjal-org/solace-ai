@@ -1,5 +1,47 @@
 @import "tailwindcss";
 
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter",
+    system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter",
+    system-ui, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Monaco,
+    Consolas, monospace;
+
+  --color-canvas: #ffffff;
+  --color-shell: #eef1f6;
+  --color-sidebar: #eef1f6;
+  --color-surface: #f2f4f8;
+  --color-surface-hover: #e6eaf1;
+  --color-code-bg: #f6f8fb;
+  --color-code-header: #edf0f5;
+
+  --color-ink: #17181c;
+  --color-ink-secondary: #5a6070;
+  --color-ink-muted: #848b9c;
+
+  --color-accent: #007aff;
+  --color-accent-hover: #0066d6;
+  --color-accent-indigo: #5e5ce6;
+  --color-accent-soft: #e8f1ff;
+
+  --color-success: #34c759;
+  --color-success-text: #187932;
+  --color-success-bg: #e7f8ec;
+
+  --color-warning: #ff9500;
+  --color-warning-text: #945200;
+  --color-warning-bg: #fff4e3;
+
+  --color-danger: #ff3b30;
+  --color-danger-text: #bf261e;
+  --color-danger-bg: #ffeceb;
+}
+
+:root {
+  color-scheme: light;
+}
+
 @layer base {
   html,
   body,
@@ -9,19 +51,166 @@
   }
 
   body {
-    @apply bg-white text-stone-900 antialiased;
+    font-family: var(--font-sans);
+    background-color: #eef1f6;
+    color: var(--color-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button:not(:disabled),
+  a[href] {
+    cursor: pointer;
   }
 }
 
-/* Warm light highlight.js theme tuned to the stone workspace palette. */
+/* Soft atmospheric backdrop inspired by macOS Sequoia / Apple Intelligence */
+.app-shell-bg {
+  background-color: #eef1f6;
+  background-image:
+    radial-gradient(640px circle at 6% 4%, rgba(0, 122, 255, 0.085), transparent 60%),
+    radial-gradient(560px circle at 96% 8%, rgba(94, 92, 230, 0.07), transparent 55%),
+    radial-gradient(520px circle at 50% 100%, rgba(56, 189, 248, 0.06), transparent 60%);
+}
+
+/* Subtle dot-grid accent for the hero welcome surface */
+.hero-glow {
+  background-image:
+    radial-gradient(420px circle at 50% 34%, rgba(0, 122, 255, 0.09), transparent 65%),
+    radial-gradient(360px circle at 62% 42%, rgba(94, 92, 230, 0.07), transparent 65%);
+}
+
+/* Signature Apple-inspired brand / user bubble gradients */
+.solace-gradient {
+  background: linear-gradient(135deg, #0a84ff 0%, #5e5ce6 100%);
+}
+
+.user-bubble-gradient {
+  background: linear-gradient(135deg, #0a84ff 0%, #0066eb 100%);
+  box-shadow:
+    0 2px 8px rgba(0, 114, 245, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+/* Subtle macOS-style overlay scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(23, 24, 28, 0.16) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(23, 24, 28, 0.14);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(23, 24, 28, 0.28);
+}
+
+/* Reusable motion primitives */
+@keyframes fade-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes shimmer-slide {
+  0% {
+    background-position: -200% center;
+  }
+  100% {
+    background-position: 200% center;
+  }
+}
+
+.animate-fade-in-up {
+  animation: fade-in-up 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-popover-in {
+  animation: popover-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-modal-in {
+  animation: modal-in 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.text-shimmer {
+  background: linear-gradient(
+    90deg,
+    #5a6070 0%,
+    #007aff 40%,
+    #5e5ce6 55%,
+    #5a6070 95%
+  );
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer-slide 2.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-in-up,
+  .animate-popover-in,
+  .animate-modal-in,
+  .text-shimmer {
+    animation: none;
+  }
+
+  .text-shimmer {
+    color: var(--color-ink-secondary);
+    background: none;
+  }
+}
+
+/* Xcode Light–inspired highlight.js theme tuned for crisp cool-tinted code cards. */
 .hljs {
-  color: #292524;
+  color: #17181c;
   background: transparent;
 }
 
 .hljs-comment,
 .hljs-quote {
-  color: #78716c;
+  color: #6f7c8e;
   font-style: italic;
 }
 
@@ -29,54 +218,61 @@
 .hljs-selector-tag,
 .hljs-subst,
 .hljs-meta .hljs-keyword {
-  color: #b91c1c;
+  color: #ad3da4;
+  font-weight: 500;
 }
 
 .hljs-number,
-.hljs-literal,
+.hljs-literal {
+  color: #272ad8;
+}
+
 .hljs-variable,
 .hljs-template-variable,
 .hljs-tag .hljs-attr {
-  color: #0369a1;
+  color: #2b6f7a;
 }
 
 .hljs-string,
 .hljs-doctag,
 .hljs-regexp {
-  color: #15803d;
+  color: #cf2f1d;
 }
 
 .hljs-title,
 .hljs-section,
 .hljs-selector-id,
-.hljs-title.function_,
-.hljs-title.class_ {
-  color: #6d28d9;
+.hljs-title.function_ {
+  color: #0b66a3;
 }
 
 .hljs-type,
 .hljs-built_in,
 .hljs-builtin-name,
 .hljs-class .hljs-title,
+.hljs-title.class_ {
+  color: #6c36a9;
+}
+
 .hljs-attr,
 .hljs-attribute {
-  color: #b45309;
+  color: #7b4cb5;
 }
 
 .hljs-symbol,
 .hljs-bullet,
 .hljs-link {
-  color: #0f766e;
+  color: #007aff;
 }
 
 .hljs-deletion {
-  color: #991b1b;
-  background-color: #fee2e2;
+  color: #bf261e;
+  background-color: #ffeceb;
 }
 
 .hljs-addition {
-  color: #166534;
-  background-color: #dcfce7;
+  color: #187932;
+  background-color: #e7f8ec;
 }
 
 .hljs-emphasis {

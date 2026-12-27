@@ -9,8 +9,8 @@ interface ThinkingBlockProps {
 
 /**
  * Collapsible reasoning section rendered above assistant answer text.
- * Auto-expands while thinking streams in, auto-collapses once answer text
- * begins, and starts collapsed for reloaded historical messages.
+ * Auto-expands with shimmer text while thinking streams in, auto-collapses
+ * once answer text begins, and starts collapsed for historical messages.
  */
 export function ThinkingBlock({
   thinking,
@@ -33,27 +33,29 @@ export function ThinkingBlock({
   };
 
   return (
-    <div className="mb-2">
+    <div className="mb-3">
       <button
         type="button"
         onClick={handleToggle}
         aria-expanded={expanded}
-        className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs font-medium text-stone-500 transition hover:bg-stone-100 hover:text-stone-700"
+        className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F5F7] px-2.5 py-1 text-[12px] font-medium text-[#6E6E73] ring-1 ring-black/[0.04] transition hover:bg-[#E8E8ED] hover:text-[#1D1D1F]"
       >
-        {expanded ? (
-          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-        ) : (
-          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-        )}
         <Sparkles
-          className={`h-3 w-3 ${isThinkingActive ? "animate-pulse text-amber-500" : "text-stone-400"}`}
+          className={`h-3 w-3 ${isThinkingActive ? "animate-pulse text-[#007AFF]" : "text-[#86868B]"}`}
           aria-hidden="true"
         />
-        <span>{isThinkingActive ? "Thinking..." : "Thought process"}</span>
+        <span className={isThinkingActive ? "text-shimmer" : undefined}>
+          {isThinkingActive ? "Thinking..." : "Thought process"}
+        </span>
+        {expanded ? (
+          <ChevronDown className="h-3.5 w-3.5 text-[#86868B]" aria-hidden="true" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 text-[#86868B]" aria-hidden="true" />
+        )}
       </button>
 
       {expanded && (
-        <div className="mt-1.5 ml-2 border-l-2 border-stone-200 pl-3 py-1 text-xs leading-relaxed text-stone-600 whitespace-pre-wrap break-words">
+        <div className="mt-2 ml-2 border-l-2 border-black/[0.08] py-1 pl-3.5 text-[13px] leading-[1.6] text-[#6E6E73] whitespace-pre-wrap break-words">
           {thinking}
         </div>
       )}

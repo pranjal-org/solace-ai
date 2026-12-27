@@ -11,8 +11,8 @@ interface ThreadListItemProps {
 }
 
 /**
- * Single sidebar thread row supporting selection, inline rename (`<= 50` chars),
- * and two-step inline delete confirmation.
+ * Single sidebar thread row with crisp white active card + blue accent bar,
+ * inline rename (`<= 50` chars), and two-step inline delete confirmation.
  */
 export function ThreadListItem({
   thread,
@@ -76,7 +76,7 @@ export function ThreadListItem({
     return (
       <form
         onSubmit={(event) => void handleSaveRename(event)}
-        className="flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2 py-1 shadow-xs"
+        className="flex items-center gap-1 rounded-[11px] bg-white px-2.5 py-1.5 shadow-xs ring-2 ring-[#007AFF]/35"
       >
         <input
           ref={inputRef}
@@ -99,14 +99,14 @@ export function ThreadListItem({
               setMode("idle");
             }
           }}
-          className="min-w-0 flex-1 bg-transparent text-xs text-stone-900 focus:outline-none"
+          className="min-w-0 flex-1 bg-transparent text-[13px] text-[#17181C] focus:outline-none"
         />
         <button
           type="submit"
           disabled={!isDraftValid || submitting}
           onMouseDown={(event) => event.preventDefault()}
           aria-label="Save title"
-          className="rounded p-1 text-emerald-700 hover:bg-emerald-50 disabled:text-stone-300"
+          className="rounded-md p-1 text-[#007AFF] hover:bg-[#E8F1FF] disabled:text-black/25"
         >
           <Check className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
@@ -119,7 +119,7 @@ export function ThreadListItem({
             setMode("idle");
           }}
           aria-label="Cancel rename"
-          className="rounded p-1 text-stone-500 hover:bg-stone-100"
+          className="rounded-md p-1 text-[#5A6070] hover:bg-black/[0.05]"
         >
           <X className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
@@ -129,14 +129,14 @@ export function ThreadListItem({
 
   if (mode === "confirming-delete") {
     return (
-      <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs">
-        <span className="truncate font-medium text-rose-800">Delete chat?</span>
+      <div className="flex items-center justify-between gap-2 rounded-[11px] bg-[#FFECEB] px-2.5 py-1.5 text-xs ring-1 ring-[#FF3B30]/20">
+        <span className="truncate font-medium text-[#BF261E]">Delete chat?</span>
         <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             disabled={submitting}
             onClick={() => void handleConfirmDelete()}
-            className="rounded bg-rose-600 px-2 py-0.5 font-medium text-white hover:bg-rose-700 disabled:opacity-60"
+            className="rounded-md bg-[#FF3B30] px-2 py-0.5 font-medium text-white transition hover:bg-[#E02E24] disabled:opacity-60"
           >
             Delete
           </button>
@@ -144,7 +144,7 @@ export function ThreadListItem({
             type="button"
             disabled={submitting}
             onClick={() => setMode("idle")}
-            className="rounded px-1.5 py-0.5 text-stone-600 hover:bg-white"
+            className="rounded-md px-1.5 py-0.5 text-[#5A6070] transition hover:bg-white/80"
           >
             Cancel
           </button>
@@ -155,25 +155,34 @@ export function ThreadListItem({
 
   return (
     <div
-      className={`group flex items-center gap-1 rounded-lg px-2 py-1.5 transition ${
+      className={`group relative flex items-center gap-1 rounded-[11px] px-2.5 py-[7px] transition-all duration-150 ${
         active
-          ? "bg-stone-200/80 text-stone-950"
-          : "text-stone-700 hover:bg-stone-200/50 hover:text-stone-900"
+          ? "bg-white text-[#17181C] shadow-[0_1px_3px_rgba(15,23,42,0.06)] ring-1 ring-black/[0.05]"
+          : "text-[#3B404E] hover:bg-white/60 hover:text-[#17181C]"
       }`}
     >
+      {active && (
+        <span
+          aria-hidden="true"
+          className="absolute left-1 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-full bg-[#007AFF]"
+        />
+      )}
+
       <button
         type="button"
         onClick={() => onSelect(thread.id)}
         title={thread.title}
-        className="min-w-0 flex-1 truncate text-left text-xs font-medium focus:outline-none"
+        className={`min-w-0 flex-1 truncate text-left text-[13px] focus:outline-none ${
+          active ? "pl-1.5 font-medium" : "font-normal"
+        }`}
       >
         {thread.title}
       </button>
 
       <div
-        className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
+        className={`flex shrink-0 items-center gap-0.5 transition-opacity duration-150 ${
           active
-            ? "opacity-100"
+            ? "opacity-75 hover:opacity-100"
             : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
         }`}
       >
@@ -185,7 +194,7 @@ export function ThreadListItem({
           }}
           aria-label={`Rename ${thread.title}`}
           title="Rename"
-          className="rounded p-1 text-stone-500 hover:bg-white/80 hover:text-stone-900"
+          className="rounded-md p-1 text-[#5A6070] transition hover:bg-black/[0.06] hover:text-[#17181C]"
         >
           <Pencil className="h-3 w-3" aria-hidden="true" />
         </button>
@@ -194,7 +203,7 @@ export function ThreadListItem({
           onClick={() => setMode("confirming-delete")}
           aria-label={`Delete ${thread.title}`}
           title="Delete"
-          className="rounded p-1 text-stone-500 hover:bg-rose-100 hover:text-rose-700"
+          className="rounded-md p-1 text-[#5A6070] transition hover:bg-[#FFECEB] hover:text-[#BF261E]"
         >
           <Trash2 className="h-3 w-3" aria-hidden="true" />
         </button>

@@ -13,7 +13,7 @@ interface UsageBadgeProps {
 
 /**
  * Compact header pill displaying per-thread token total and estimated USD cost,
- * with a click-to-open breakdown popover for input, output, and thinking tokens.
+ * with a frosted click-to-open breakdown popover.
  */
 export function UsageBadge({ usage }: UsageBadgeProps) {
   const [open, setOpen] = useState(false);
@@ -71,9 +71,9 @@ export function UsageBadge({ usage }: UsageBadgeProps) {
         aria-expanded={open}
         aria-label="View thread token usage and estimated cost"
         title="Click for token & cost breakdown"
-        className="inline-flex items-center gap-1.5 rounded-md border border-stone-200 bg-stone-50 px-2 py-0.5 font-mono text-[11px] text-stone-600 transition hover:border-stone-300 hover:bg-stone-100 hover:text-stone-900"
+        className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F5F7] px-2.5 py-1 font-mono text-[11px] font-medium text-[#6E6E73] ring-1 ring-black/[0.04] transition hover:bg-[#E8E8ED] hover:text-[#1D1D1F]"
       >
-        <Coins className="h-3 w-3 text-stone-400" aria-hidden="true" />
+        <Coins className="h-3 w-3 text-[#86868B]" aria-hidden="true" />
         <span className="sm:hidden">
           {formatCompactTokens(usage.total_tokens)} tok
         </span>
@@ -86,47 +86,47 @@ export function UsageBadge({ usage }: UsageBadgeProps) {
         <div
           role="dialog"
           aria-label="Thread usage breakdown"
-          className="absolute right-0 top-full z-20 mt-1.5 w-60 rounded-xl border border-stone-200 bg-white p-3 text-xs shadow-lg"
+          className="animate-popover-in absolute right-0 top-full z-20 mt-2 w-60 rounded-2xl bg-white/95 p-3.5 text-xs shadow-[0_4px_16px_rgba(0,0,0,0.08),0_18px_40px_rgba(0,0,0,0.09)] ring-1 ring-black/[0.07] backdrop-blur-xl"
         >
-          <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-stone-400">
+          <div className="mb-2.5 text-[10.5px] font-semibold uppercase tracking-[0.04em] text-[#86868B]">
             Thread usage
           </div>
 
           <dl className="space-y-1.5">
-            <div className="flex items-center justify-between text-stone-600">
+            <div className="flex items-center justify-between text-[#6E6E73]">
               <dt>Input tokens</dt>
-              <dd className="font-mono text-stone-800">
+              <dd className="font-mono text-[#1D1D1F]">
                 {formatExactNumber(usage.input_tokens)}
               </dd>
             </div>
-            <div className="flex items-center justify-between text-stone-600">
+            <div className="flex items-center justify-between text-[#6E6E73]">
               <dt>Output tokens</dt>
-              <dd className="font-mono text-stone-800">
+              <dd className="font-mono text-[#1D1D1F]">
                 {formatExactNumber(usage.output_tokens)}
               </dd>
             </div>
             {usage.thinking_tokens > 0 && (
-              <div className="flex items-center justify-between text-stone-600">
+              <div className="flex items-center justify-between text-[#6E6E73]">
                 <dt>Thinking tokens</dt>
-                <dd className="font-mono text-stone-800">
+                <dd className="font-mono text-[#1D1D1F]">
                   {formatExactNumber(usage.thinking_tokens)}
                 </dd>
               </div>
             )}
-            <div className="flex items-center justify-between border-t border-stone-100 pt-1.5 font-medium text-stone-900">
+            <div className="flex items-center justify-between border-t border-black/[0.06] pt-2 font-medium text-[#1D1D1F]">
               <dt>Total tokens</dt>
               <dd className="font-mono">
                 {formatExactNumber(usage.total_tokens)}
               </dd>
             </div>
-            <div className="flex items-center justify-between font-medium text-stone-900">
+            <div className="flex items-center justify-between font-medium text-[#1D1D1F]">
               <dt>Estimated cost</dt>
               <dd className="font-mono">{costLabel}</dd>
             </div>
           </dl>
 
           {usage.unpriced_messages > 0 && (
-            <p className="mt-2 border-t border-stone-100 pt-2 text-[11px] text-stone-400">
+            <p className="mt-2.5 border-t border-black/[0.06] pt-2 text-[11px] text-[#86868B]">
               Excludes {usage.unpriced_messages} unpriced{" "}
               {usage.unpriced_messages === 1 ? "message" : "messages"}.
             </p>

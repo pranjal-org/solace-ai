@@ -3,7 +3,7 @@ import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import type { RestoredDraft } from "../hooks/useChatStream";
 import { MESSAGE_CONTENT_MAX_LENGTH } from "../lib/api";
 
-const MAX_TEXTAREA_HEIGHT_PX = 192;
+const MAX_TEXTAREA_HEIGHT_PX = 200;
 const CHAR_COUNTER_THRESHOLD = 4000;
 
 interface ChatComposerProps {
@@ -20,14 +20,14 @@ interface ChatComposerProps {
 }
 
 /**
- * Docked auto-growing chat composer supporting Enter-to-send, Shift+Enter
- * newlines, pre-stream draft restoration, and Stop control during streaming.
+ * Floating elevated chat composer with subtle Apple-Intelligence focus glow
+ * and gradient Send button.
  */
 export function ChatComposer({
   disabled,
   isStreaming,
   isStopping,
-  placeholder = "Message solace-ai...",
+  placeholder = "Ask anything...",
   error,
   restoredDraft,
   onSend,
@@ -83,12 +83,12 @@ export function ChatComposer({
   };
 
   return (
-    <div className="shrink-0 bg-white px-4 pb-4 pt-2 sm:px-6">
-      <div className="mx-auto w-full max-w-3xl">
+    <div className="bg-white px-4 pb-4 pt-1 sm:px-8">
+      <div className="mx-auto w-full max-w-4xl">
         {error && (
           <div
             role="alert"
-            className="mb-2 flex items-start justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700"
+            className="animate-fade-in-up mb-2.5 flex items-start justify-between gap-2 rounded-2xl bg-[#FFECEB] px-3.5 py-2.5 text-xs text-[#BF261E] ring-1 ring-[#FF3B30]/15"
           >
             <div className="flex items-start gap-2">
               <AlertCircle
@@ -101,14 +101,14 @@ export function ChatComposer({
               type="button"
               onClick={onDismissError}
               aria-label="Dismiss error"
-              className="rounded p-0.5 text-rose-500 hover:bg-rose-100 hover:text-rose-700"
+              className="rounded-md p-0.5 text-[#BF261E]/80 hover:bg-[#FF3B30]/10 hover:text-[#BF261E]"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
         )}
 
-        <div className="flex items-end gap-2 rounded-2xl border border-stone-200 bg-stone-50 px-3 py-2 shadow-xs transition focus-within:border-stone-400 focus-within:bg-white">
+        <div className="rounded-[22px] bg-[#F8FAFC] px-4 pb-2.5 pt-3 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_10px_28px_rgba(15,23,42,0.055)] ring-1 ring-black/[0.08] transition-all duration-200 focus-within:bg-white focus-within:shadow-[0_0_0_3.5px_rgba(0,122,255,0.14),0_12px_32px_rgba(64,96,245,0.10)] focus-within:ring-[#007AFF]/50">
           <textarea
             ref={textareaRef}
             rows={1}
@@ -119,48 +119,55 @@ export function ChatComposer({
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={handleKeyDown}
             aria-label="Message input"
-            className="max-h-48 min-h-[24px] flex-1 resize-none bg-transparent py-1 text-sm leading-relaxed text-stone-900 placeholder:text-stone-400 focus:outline-none disabled:opacity-50"
+            className="max-h-[200px] min-h-[26px] w-full resize-none bg-transparent text-[14.5px] leading-[1.55] text-[#17181C] placeholder:text-[#848B9C] focus:outline-none disabled:opacity-50"
           />
 
-          {isStreaming ? (
-            <button
-              type="button"
-              disabled={isStopping}
-              onClick={() => void onStop()}
-              aria-label="Stop generating"
-              title="Stop generating"
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-stone-900 text-white transition hover:bg-stone-700 disabled:opacity-50"
-            >
-              <Square className="h-3 w-3 fill-current" aria-hidden="true" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={!canSend}
-              onClick={submit}
-              aria-label="Send message"
-              title="Send message"
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-stone-900 text-white transition hover:bg-stone-700 disabled:bg-stone-200 disabled:text-stone-400"
-            >
-              <ArrowUp className="h-4 w-4" aria-hidden="true" />
-            </button>
-          )}
+          <div className="mt-2.5 flex items-center justify-end gap-2">
+            {draft.length >= CHAR_COUNTER_THRESHOLD && (
+              <span
+                className={`mr-auto font-mono text-[11px] ${
+                  draft.length >= MESSAGE_CONTENT_MAX_LENGTH
+                    ? "text-[#945200]"
+                    : "text-[#848B9C]"
+                }`}
+              >
+                {draft.length}/{MESSAGE_CONTENT_MAX_LENGTH}
+              </span>
+            )}
+
+            {isStreaming ? (
+              <button
+                type="button"
+                disabled={isStopping}
+                onClick={() => void onStop()}
+                aria-label="Stop generating"
+                title="Stop generating"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#17181C] text-white shadow-sm transition hover:bg-black/80 active:scale-95 disabled:opacity-50"
+              >
+                <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!canSend}
+                onClick={submit}
+                aria-label="Send message"
+                title="Send message"
+                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition active:scale-95 ${
+                  canSend
+                    ? "solace-gradient text-white shadow-[0_3px_10px_rgba(64,96,245,0.3)] hover:opacity-95"
+                    : "bg-[#E2E6EE] text-[#848B9C]"
+                }`}
+              >
+                <ArrowUp className="h-4 w-4 stroke-[2.25]" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="mt-1.5 flex items-center justify-center gap-3 text-[11px] text-stone-400">
-          <span>Enter to send · Shift+Enter for newline</span>
-          {draft.length >= CHAR_COUNTER_THRESHOLD && (
-            <span
-              className={`font-mono ${
-                draft.length >= MESSAGE_CONTENT_MAX_LENGTH
-                  ? "text-amber-600"
-                  : "text-stone-500"
-              }`}
-            >
-              {draft.length}/{MESSAGE_CONTENT_MAX_LENGTH}
-            </span>
-          )}
-        </div>
+        <p className="mt-2 text-center text-[11px] text-[#848B9C]">
+          Return to send · Shift + Return for newline
+        </p>
       </div>
     </div>
   );

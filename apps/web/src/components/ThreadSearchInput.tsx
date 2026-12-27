@@ -6,7 +6,7 @@ interface ThreadSearchInputProps {
   disabled?: boolean;
 }
 
-/** Search input filtering threads across titles and message content. */
+/** Spotlight-style recessed search field filtering threads by title or message content. */
 export function ThreadSearchInput({
   value,
   onChange,
@@ -15,7 +15,7 @@ export function ThreadSearchInput({
   return (
     <div className="relative">
       <Search
-        className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-stone-400"
+        className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#848B9C]"
         aria-hidden="true"
       />
       <input
@@ -31,14 +31,14 @@ export function ThreadSearchInput({
         }}
         placeholder="Search chats..."
         aria-label="Search chats"
-        className="w-full rounded-lg border border-stone-200 bg-white py-1.5 pl-8 pr-7 text-xs text-stone-800 placeholder:text-stone-400 transition focus:border-stone-400 focus:outline-none disabled:cursor-not-allowed disabled:bg-stone-100"
+        className="w-full rounded-[10px] bg-white/60 py-1.5 pl-8 pr-7 text-[12.5px] text-[#17181C] placeholder:text-[#848B9C] ring-1 ring-black/[0.045] transition focus:bg-white focus:outline-none focus:ring-[3px] focus:ring-[#007AFF]/18 disabled:cursor-not-allowed disabled:opacity-50"
       />
       {value && !disabled && (
         <button
           type="button"
           onClick={() => onChange("")}
           aria-label="Clear search"
-          className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-stone-400 hover:bg-stone-100 hover:text-stone-700"
+          className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-[#848B9C] transition hover:bg-black/[0.06] hover:text-[#17181C]"
         >
           <X className="h-3.5 w-3.5" aria-hidden="true" />
         </button>

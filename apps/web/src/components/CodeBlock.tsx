@@ -36,8 +36,8 @@ interface CodeBlockProps {
 }
 
 /**
- * Fenced code block wrapper with language label header, horizontal scrolling,
- * and one-click clipboard copy (extracting raw text across highlight spans).
+ * Xcode Light–style fenced code block card with subtle header bar, horizontal
+ * scrolling, and one-click clipboard copy across highlighted spans.
  */
 export function CodeBlock({ children }: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
@@ -81,21 +81,24 @@ export function CodeBlock({ children }: CodeBlockProps) {
   };
 
   return (
-    <div className="my-3 overflow-hidden rounded-xl border border-stone-200 bg-white">
-      <div className="flex items-center justify-between border-b border-stone-200 bg-stone-100 px-3 py-1.5">
-        <span className="font-mono text-[11px] font-medium text-stone-500">
+    <div className="my-4 overflow-hidden rounded-2xl bg-[#F6F8FB] ring-1 ring-black/[0.06]">
+      <div className="flex items-center justify-between border-b border-black/[0.05] bg-[#EDF0F5]/90 px-3.5 py-2">
+        <span className="font-mono text-[11px] font-medium text-[#5A6070]">
           {language}
         </span>
         <button
           type="button"
           onClick={() => void handleCopy()}
           aria-label={copied ? "Copied code" : "Copy code"}
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-stone-600 transition hover:bg-stone-200/70 hover:text-stone-900"
+          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-[#6E6E73] transition hover:bg-black/[0.06] hover:text-[#1D1D1F]"
         >
           {copied ? (
             <>
-              <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
-              <span className="text-emerald-700">Copied</span>
+              <Check
+                className="h-3 w-3 text-[#34C759]"
+                aria-hidden="true"
+              />
+              <span className="text-[#1F7A38]">Copied</span>
             </>
           ) : (
             <>
@@ -105,7 +108,7 @@ export function CodeBlock({ children }: CodeBlockProps) {
           )}
         </button>
       </div>
-      <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-stone-800">
+      <pre className="overflow-x-auto p-4 font-mono text-[12.5px] leading-[1.6] text-[#1D1D1F]">
         {children}
       </pre>
     </div>

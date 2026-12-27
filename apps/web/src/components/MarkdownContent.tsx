@@ -24,52 +24,56 @@ function sanitizeUrl(url: string): string {
 
 const MARKDOWN_COMPONENTS: Components = {
   h1: ({ children }) => (
-    <h1 className="mb-2 mt-4 text-lg font-semibold text-stone-900 first:mt-0">
+    <h1 className="mb-3 mt-6 font-display text-[21px] font-semibold tracking-[-0.02em] text-[#1D1D1F] first:mt-0">
       {children}
     </h1>
   ),
   h2: ({ children }) => (
-    <h2 className="mb-2 mt-4 text-base font-semibold text-stone-900 first:mt-0">
+    <h2 className="mb-2.5 mt-5 font-display text-[17px] font-semibold tracking-[-0.015em] text-[#1D1D1F] first:mt-0">
       {children}
     </h2>
   ),
   h3: ({ children }) => (
-    <h3 className="mb-1.5 mt-3 text-sm font-semibold text-stone-900 first:mt-0">
+    <h3 className="mb-2 mt-4 font-display text-[15px] font-semibold tracking-[-0.01em] text-[#1D1D1F] first:mt-0">
       {children}
     </h3>
   ),
   h4: ({ children }) => (
-    <h4 className="mb-1 mt-3 text-sm font-medium text-stone-800 first:mt-0">
+    <h4 className="mb-1.5 mt-3 text-[14px] font-semibold text-[#1D1D1F] first:mt-0">
       {children}
     </h4>
   ),
   p: ({ children }) => (
-    <p className="mb-2.5 leading-relaxed last:mb-0">{children}</p>
+    <p className="mb-3.5 leading-[1.65] last:mb-0">{children}</p>
   ),
   ul: ({ children }) => (
-    <ul className="mb-2.5 list-disc space-y-1 pl-5 last:mb-0">{children}</ul>
+    <ul className="mb-3.5 list-disc space-y-1.5 pl-5 marker:text-[#86868B] last:mb-0">
+      {children}
+    </ul>
   ),
   ol: ({ children }) => (
-    <ol className="mb-2.5 list-decimal space-y-1 pl-5 last:mb-0">{children}</ol>
+    <ol className="mb-3.5 list-decimal space-y-1.5 pl-5 marker:text-[#6E6E73] last:mb-0">
+      {children}
+    </ol>
   ),
-  li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+  li: ({ children }) => <li className="leading-[1.62]">{children}</li>,
   blockquote: ({ children }) => (
-    <blockquote className="my-2.5 border-l-2 border-stone-300 pl-3 text-stone-600 italic">
+    <blockquote className="my-3.5 rounded-r-xl border-l-[3px] border-[#007AFF]/40 bg-[#F5F5F7]/60 py-2 pl-4 pr-3 text-[#48484A]">
       {children}
     </blockquote>
   ),
-  hr: () => <hr className="my-4 border-stone-200" />,
+  hr: () => <hr className="my-6 border-black/[0.07]" />,
   a: ({ href, children }) => {
     const safeHref = href ? sanitizeUrl(href) : "";
     if (!safeHref) {
-      return <span className="text-stone-700">{children}</span>;
+      return <span className="text-[#1D1D1F]">{children}</span>;
     }
     return (
       <a
         href={safeHref}
         target="_blank"
         rel="noopener noreferrer"
-        className="font-medium text-stone-900 underline decoration-stone-400 underline-offset-2 transition hover:decoration-stone-900"
+        className="font-medium text-[#007AFF] underline decoration-[#007AFF]/30 underline-offset-[3px] transition hover:text-[#0066D6] hover:decoration-[#0066D6]"
       >
         {children}
       </a>
@@ -90,7 +94,7 @@ const MARKDOWN_COMPONENTS: Components = {
     }
     return (
       <code
-        className="rounded bg-stone-200/70 px-1.5 py-0.5 font-mono text-[0.85em] text-stone-900"
+        className="rounded-md bg-[#EEF1F6] px-1.5 py-[2px] font-mono text-[0.86em] font-medium text-[#17181C] ring-1 ring-black/[0.04]"
         {...props}
       >
         {children}
@@ -98,26 +102,28 @@ const MARKDOWN_COMPONENTS: Components = {
     );
   },
   table: ({ children }) => (
-    <div className="my-3 overflow-x-auto rounded-lg border border-stone-200">
-      <table className="min-w-full border-collapse text-left text-xs">
+    <div className="my-4 overflow-x-auto rounded-2xl ring-1 ring-black/[0.07]">
+      <table className="min-w-full border-collapse text-left text-[13px]">
         {children}
       </table>
     </div>
   ),
   thead: ({ children }) => (
-    <thead className="border-b border-stone-200 bg-stone-100 text-stone-700">
+    <thead className="border-b border-black/[0.06] bg-[#F5F5F7] text-[#1D1D1F]">
       {children}
     </thead>
   ),
   tbody: ({ children }) => (
-    <tbody className="divide-y divide-stone-200 bg-white">{children}</tbody>
+    <tbody className="divide-y divide-black/[0.05] bg-white">{children}</tbody>
   ),
-  tr: ({ children }) => <tr>{children}</tr>,
+  tr: ({ children }) => (
+    <tr className="transition-colors hover:bg-[#F5F5F7]/50">{children}</tr>
+  ),
   th: ({ children }) => (
-    <th className="px-3 py-2 font-semibold whitespace-nowrap">{children}</th>
+    <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">{children}</th>
   ),
   td: ({ children }) => (
-    <td className="px-3 py-2 align-top text-stone-700">{children}</td>
+    <td className="px-3.5 py-2.5 align-top text-[#48484A]">{children}</td>
   ),
 };
 
@@ -127,14 +133,15 @@ interface MarkdownContentProps {
 
 /**
  * Safe GitHub-Flavored Markdown renderer with synchronous `highlight.js`
- * syntax highlighting. Raw HTML is never executed (`rehype-raw` is omitted),
- * and link protocols are restricted to `http:`, `https:`, and `mailto:`.
+ * syntax highlighting styled for the Apple light-mode workspace.
+ * Raw HTML is never executed (`rehype-raw` is omitted), and link protocols are
+ * restricted to `http:`, `https:`, and `mailto:`.
  */
 export const MarkdownContent = memo(function MarkdownContent({
   content,
 }: MarkdownContentProps) {
   return (
-    <div className="text-sm text-stone-800 break-words">
+    <div className="text-[15px] text-[#1D1D1F] break-words">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeHighlight]}

@@ -88,7 +88,7 @@ export function App() {
   }, []);
 
   return (
-    <div className="flex h-screen overflow-hidden bg-white text-stone-900">
+    <div className="app-shell-bg flex h-screen overflow-hidden text-[#17181C]">
       <Sidebar
         open={sidebarOpen}
         connected={isConnected}
@@ -106,47 +106,53 @@ export function App() {
         onDeleteThread={threadsState.removeThread}
         onRetry={threadsState.refreshThreads}
         onDismissMutationError={threadsState.dismissMutationError}
+        onCloseMobile={() => setSidebarOpen(false)}
         mcpEnabled={mcpEnabled}
         connectedToolCount={mcpState.connectedToolCount}
         onOpenMcpSettings={() => setMcpModalOpen(true)}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <ChatHeader
-          sidebarOpen={sidebarOpen}
-          onToggleSidebar={handleToggleSidebar}
-          activeThread={threadsState.activeThread}
-          connectionStatus={connection.status}
-          config={connection.status === "connected" ? connection.config : null}
-          usage={usageState.usage}
-        />
+      <div className="flex min-w-0 flex-1 flex-col md:p-2.5 md:pl-0">
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-white md:rounded-[20px] md:shadow-[0_1px_3px_rgba(15,23,42,0.05),0_12px_36px_rgba(15,23,42,0.055)] md:ring-1 md:ring-black/[0.06]">
+          <ChatHeader
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={handleToggleSidebar}
+            activeThread={threadsState.activeThread}
+            connectionStatus={connection.status}
+            config={connection.status === "connected" ? connection.config : null}
+            usage={usageState.usage}
+          />
 
-        <ThreadView
-          connectionStatus={connection.status}
-          connectionError={
-            connection.status === "error" ? connection.message : null
-          }
-          onRetryConnection={handleRetryConnection}
-          activeThread={threadsState.activeThread}
-          messages={messagesState.messages}
-          messagesLoading={messagesState.loading}
-          messagesError={messagesState.error}
-          onRetryMessages={messagesState.refreshMessages}
-          creatingThread={threadsState.creating}
-          isStreaming={streamState.isStreaming}
-          isStopping={streamState.isStopping}
-          streamingMessageId={streamState.streamingMessageId}
-          streamError={streamState.streamError}
-          errorByMessageId={streamState.errorByMessageId}
-          pendingApprovalsByToolCallId={streamState.pendingApprovalsByToolCallId}
-          submittingApprovalId={streamState.submittingApprovalId}
-          restoredDraft={streamState.restoredDraft}
-          onSendMessage={streamState.sendMessage}
-          onStopStream={streamState.stopStream}
-          onApproveToolCall={streamState.approveToolCall}
-          onDismissStreamError={streamState.dismissStreamError}
-          onClearRestoredDraft={streamState.clearRestoredDraft}
-        />
+          <ThreadView
+            connectionStatus={connection.status}
+            connectionError={
+              connection.status === "error" ? connection.message : null
+            }
+            onRetryConnection={handleRetryConnection}
+            activeThread={threadsState.activeThread}
+            messages={messagesState.messages}
+            messagesLoading={messagesState.loading}
+            messagesError={messagesState.error}
+            onRetryMessages={messagesState.refreshMessages}
+            creatingThread={threadsState.creating}
+            isStreaming={streamState.isStreaming}
+            isStopping={streamState.isStopping}
+            streamingMessageId={streamState.streamingMessageId}
+            streamError={streamState.streamError}
+            errorByMessageId={streamState.errorByMessageId}
+            pendingApprovalsByToolCallId={streamState.pendingApprovalsByToolCallId}
+            submittingApprovalId={streamState.submittingApprovalId}
+            restoredDraft={streamState.restoredDraft}
+            onSendMessage={streamState.sendMessage}
+            onStopStream={streamState.stopStream}
+            onApproveToolCall={streamState.approveToolCall}
+            onDismissStreamError={streamState.dismissStreamError}
+            onClearRestoredDraft={streamState.clearRestoredDraft}
+            modelName={
+              connection.status === "connected" ? connection.config.model : null
+            }
+          />
+        </div>
       </div>
 
       {mcpEnabled && (

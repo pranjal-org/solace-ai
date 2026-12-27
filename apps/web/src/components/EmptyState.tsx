@@ -24,24 +24,26 @@ export function EmptyState({
     >
       {icon && (
         <div
-          className={`flex items-center justify-center rounded-2xl bg-stone-100 text-stone-500 ${
-            compact ? "mb-2.5 h-9 w-9" : "mb-4 h-12 w-12"
+          className={`flex items-center justify-center bg-[#F5F5F7] text-[#6E6E73] ring-1 ring-black/[0.04] ${
+            compact
+              ? "mb-2.5 h-9 w-9 rounded-xl"
+              : "mb-4 h-12 w-12 rounded-2xl"
           }`}
         >
           {icon}
         </div>
       )}
       <h2
-        className={`font-medium text-stone-800 ${
-          compact ? "text-xs" : "text-base"
+        className={`font-display font-medium tracking-[-0.015em] text-[#1D1D1F] ${
+          compact ? "text-[13px]" : "text-[17px]"
         }`}
       >
         {title}
       </h2>
       {description && (
         <p
-          className={`mt-1 max-w-sm text-stone-500 ${
-            compact ? "text-xs" : "text-sm"
+          className={`mt-1 max-w-sm leading-relaxed text-[#6E6E73] ${
+            compact ? "text-xs" : "text-[14px]"
           }`}
         >
           {description}

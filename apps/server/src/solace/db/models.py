@@ -27,6 +27,7 @@ MCP_SERVER_SLUG_MAX_LENGTH = 40
 MCP_SERVER_URL_MAX_LENGTH = 2048
 MCP_TOOL_NAME_MAX_LENGTH = 128
 McpTransport = Literal["stdio", "streamable_http"]
+McpAuthType = Literal["none", "oauth"]
 ToolCallStatus = Literal[
     "pending_approval",
     "running",
@@ -143,6 +144,10 @@ class McpServer(Base):
             "(transport = 'streamable_http' AND url IS NOT NULL AND command IS NULL)",
             name="ck_mcp_servers_transport_fields",
         ),
+        CheckConstraint(
+            "auth_type IN ('none', 'oauth')",
+            name="ck_mcp_servers_auth_type",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -186,6 +191,19 @@ class McpServer(Base):
         nullable=False,
         default=dict,
         server_default="{}",
+    )
+    auth_type: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="none",
+        server_default="none",
+    )
+    oauth_scope: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    oauth_client_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    oauth_client_secret: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    oauth_tokens: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
+    oauth_client_info: Mapped[dict[str, object] | None] = mapped_column(
+        JSON, nullable=True
     )
     enabled: Mapped[bool] = mapped_column(
         Boolean,

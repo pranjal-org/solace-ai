@@ -33,7 +33,12 @@ def test_config_endpoint_excludes_secrets() -> None:
         "runtime_mode": "local",
         "provider": "gemini",
         "model": "gemini-3.1-flash-lite",
-        "features": {"mcp": True, "mcp_stdio": True, "mcp_http": True},
+        "oauth_callback_url": "http://127.0.0.1:8000/api/mcp/oauth/callback",
+        "features": {
+            "mcp": True,
+            "mcp_stdio": True,
+            "mcp_http": True,
+        },
     }
     assert "super-secret-key" not in response.text
     assert "api_key" not in response.text.lower()

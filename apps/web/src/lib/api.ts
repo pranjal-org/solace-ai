@@ -14,6 +14,7 @@ export interface ConfigResponse {
   runtime_mode: "local" | "hosted";
   provider: string;
   model: string;
+  oauth_callback_url?: string;
   features: Record<string, boolean>;
 }
 
@@ -74,7 +75,13 @@ export interface ToolCall {
 /** Supported MCP server transport types. */
 export type McpTransport = "stdio" | "streamable_http";
 
-/** Configured MCP server returned by `/api/mcp/servers` (secret env/header values masked). */
+/** Supported authentication modes for remote HTTP MCP servers. */
+export type McpAuthType = "none" | "oauth";
+
+/** Derived OAuth credential status returned by the backend. */
+export type McpOAuthStatus = "none" | "pending" | "authorized" | "expired";
+
+/** Configured MCP server returned by `/api/mcp/servers` (secrets masked). */
 export interface McpServer {
   id: string;
   name: string;
@@ -85,6 +92,11 @@ export interface McpServer {
   env_keys: string[];
   url: string | null;
   header_keys: string[];
+  auth_type: McpAuthType;
+  oauth_scope: string | null;
+  oauth_client_id: string | null;
+  oauth_has_client_secret: boolean;
+  oauth_status: McpOAuthStatus;
   enabled: boolean;
   status: McpConnectionStatus;
   tool_count: number;
@@ -102,10 +114,14 @@ export interface McpServerCreateRequest {
   env?: Record<string, string>;
   url?: string | null;
   headers?: Record<string, string>;
+  auth_type?: McpAuthType;
+  oauth_scope?: string | null;
+  oauth_client_id?: string | null;
+  oauth_client_secret?: string | null;
   enabled?: boolean;
 }
 
-/** Request payload for updating an existing MCP server (`env`/`headers` omitted preserves secrets). */
+/** Request payload for updating an existing MCP server (omitted secrets are preserved). */
 export interface McpServerUpdateRequest {
   name?: string;
   command?: string | null;
@@ -113,7 +129,16 @@ export interface McpServerUpdateRequest {
   env?: Record<string, string>;
   url?: string | null;
   headers?: Record<string, string>;
+  auth_type?: McpAuthType;
+  oauth_scope?: string | null;
+  oauth_client_id?: string | null;
+  oauth_client_secret?: string | null;
   enabled?: boolean;
+}
+
+/** Payload returned when starting an OAuth 2.1 + PKCE sign-in flow. */
+export interface McpOAuthStartResponse {
+  authorization_url: string;
 }
 
 /** Metadata and JSON Schema for a tool discovered on an MCP server. */
@@ -592,6 +617,16 @@ export function disconnectMcpServer(mcpServerId: string): Promise<McpServer> {
   return fetchJson<McpServer>(`/api/mcp/servers/${mcpServerId}/disconnect`, {
     method: "POST",
   });
+}
+
+/** Start an OAuth 2.1 + PKCE sign-in flow for a remote HTTP MCP server. */
+export function startMcpOAuth(
+  mcpServerId: string,
+): Promise<McpOAuthStartResponse> {
+  return fetchJson<McpOAuthStartResponse>(
+    `/api/mcp/servers/${mcpServerId}/oauth/start`,
+    { method: "POST" },
+  );
 }
 
 /** List tools discovered on a connected MCP server. */

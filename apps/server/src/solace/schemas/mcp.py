@@ -8,11 +8,13 @@ from solace.db.models import (
     MCP_SERVER_NAME_MAX_LENGTH,
     MCP_SERVER_URL_MAX_LENGTH,
     MCP_TOOL_NAME_MAX_LENGTH,
+    McpAuthType,
     McpTransport,
     ToolCallStatus,
 )
 
 McpConnectionStatus = Literal["disconnected", "connecting", "connected", "error"]
+McpOAuthStatus = Literal["none", "pending", "authorized", "expired"]
 ToolApprovalDecision = Literal["allow_once", "always", "deny"]
 
 
@@ -39,9 +41,21 @@ class McpServerCreateRequest(BaseModel):
     env: dict[str, str] = Field(default_factory=dict)
     url: str | None = Field(default=None, max_length=MCP_SERVER_URL_MAX_LENGTH)
     headers: dict[str, str] = Field(default_factory=dict)
+    auth_type: McpAuthType = "none"
+    oauth_scope: str | None = Field(default=None, max_length=512)
+    oauth_client_id: str | None = Field(default=None, max_length=255)
+    oauth_client_secret: str | None = Field(default=None, max_length=512)
     enabled: bool = True
 
-    @field_validator("name", "command", "url", mode="before")
+    @field_validator(
+        "name",
+        "command",
+        "url",
+        "oauth_scope",
+        "oauth_client_id",
+        "oauth_client_secret",
+        mode="before",
+    )
     @classmethod
     def strip_text_fields(cls, value: object) -> object:
         """Trim surrounding whitespace; empty optional command/url become ``None``."""
@@ -76,6 +90,8 @@ class McpServerCreateRequest(BaseModel):
                 raise ValueError("command is required for stdio MCP servers")
             if self.url is not None:
                 raise ValueError("url is not allowed for stdio MCP servers")
+            if self.auth_type != "none":
+                raise ValueError("OAuth is only supported for streamable_http MCP servers")
         elif self.transport == "streamable_http":
             if not self.url:
                 raise ValueError("url is required for streamable_http MCP servers")
@@ -95,9 +111,21 @@ class McpServerUpdateRequest(BaseModel):
     env: dict[str, str] | None = None
     url: str | None = Field(default=None, max_length=MCP_SERVER_URL_MAX_LENGTH)
     headers: dict[str, str] | None = None
+    auth_type: McpAuthType | None = None
+    oauth_scope: str | None = Field(default=None, max_length=512)
+    oauth_client_id: str | None = Field(default=None, max_length=255)
+    oauth_client_secret: str | None = Field(default=None, max_length=512)
     enabled: bool | None = None
 
-    @field_validator("name", "command", "url", mode="before")
+    @field_validator(
+        "name",
+        "command",
+        "url",
+        "oauth_scope",
+        "oauth_client_id",
+        "oauth_client_secret",
+        mode="before",
+    )
     @classmethod
     def strip_optional_text(cls, value: object) -> object:
         """Trim surrounding whitespace when a string field is supplied."""
@@ -127,12 +155,23 @@ class McpServerResponse(BaseModel):
     env_keys: list[str]
     url: str | None = None
     header_keys: list[str]
+    auth_type: McpAuthType = "none"
+    oauth_scope: str | None = None
+    oauth_client_id: str | None = None
+    oauth_has_client_secret: bool = False
+    oauth_status: McpOAuthStatus = "none"
     enabled: bool
     status: McpConnectionStatus = "disconnected"
     tool_count: int = 0
     error_detail: str | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class McpOAuthStartResponse(BaseModel):
+    """Payload returned to open the provider's OAuth consent popup."""
+
+    authorization_url: str
 
 
 class McpToolInfo(BaseModel):

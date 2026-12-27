@@ -14,6 +14,7 @@ from solace.config import RuntimeMode, Settings, get_settings
 from solace.db.session import dispose_engine
 from solace.services.approvals import ApprovalRegistry
 from solace.services.mcp_manager import McpManager
+from solace.services.mcp_oauth import OAuthFlowRegistry
 from solace.services.runs import RunRegistry
 
 
@@ -29,6 +30,7 @@ class ConfigResponse(BaseModel):
     runtime_mode: RuntimeMode
     provider: str
     model: str
+    oauth_callback_url: str
     features: dict[str, bool]
 
 
@@ -73,8 +75,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = cfg
     app.state.run_registry = RunRegistry()
     app.state.approval_registry = ApprovalRegistry()
+    app.state.oauth_flow_registry = OAuthFlowRegistry()
     app.state.mcp_manager = McpManager(
-        default_timeout_seconds=cfg.mcp_tool_timeout_seconds
+        default_timeout_seconds=cfg.mcp_tool_timeout_seconds,
+        oauth_callback_url=cfg.oauth_callback_url,
     )
 
     app.add_middleware(
@@ -124,6 +128,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             runtime_mode=cfg.runtime_mode,
             provider="gemini",
             model=cfg.gemini_model,
+            oauth_callback_url=cfg.oauth_callback_url,
             features=cfg.public_features,
         )
 

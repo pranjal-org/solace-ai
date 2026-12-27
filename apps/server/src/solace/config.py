@@ -36,6 +36,7 @@ class Settings(BaseSettings):
 
     server_host: str = "127.0.0.1"
     server_port: int = 8000
+    api_base_url: str | None = None
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     database_url: str = "postgresql+asyncpg://solace:solace@127.0.0.1:5432/solace"
@@ -73,6 +74,21 @@ class Settings(BaseSettings):
         if self.enable_local_mcp_stdio is not None:
             return self.enable_local_mcp_stdio
         return self.runtime_mode == "local"
+
+    @field_validator("api_base_url", mode="before")
+    @classmethod
+    def normalize_api_base_url(cls, value: object) -> object:
+        """Trim whitespace and trailing slashes; empty values become ``None``."""
+        if isinstance(value, str):
+            normalized = value.strip().rstrip("/")
+            return normalized or None
+        return value
+
+    @property
+    def oauth_callback_url(self) -> str:
+        """Absolute OAuth redirect/callback URL served by the FastAPI backend."""
+        base = self.api_base_url or f"http://{self.server_host}:{self.server_port}"
+        return f"{base}/api/mcp/oauth/callback"
 
     @property
     def public_features(self) -> dict[str, bool]:

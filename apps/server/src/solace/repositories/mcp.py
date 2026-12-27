@@ -17,6 +17,7 @@ from solace.db.models import (
 from solace.schemas.mcp import ToolApprovalRuleResponse, ToolCallResponse
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
+UNSET: Any = object()
 
 
 def slugify_server_name(name: str, max_length: int = MCP_SERVER_SLUG_MAX_LENGTH) -> str:
@@ -62,6 +63,10 @@ async def create_server(
     env: dict[str, str] | None = None,
     url: str | None = None,
     headers: dict[str, str] | None = None,
+    auth_type: str = "none",
+    oauth_scope: str | None = None,
+    oauth_client_id: str | None = None,
+    oauth_client_secret: str | None = None,
     enabled: bool = True,
 ) -> McpServer:
     """Persist a new MCP server configuration.
@@ -75,6 +80,10 @@ async def create_server(
         env: Environment variables supplied to ``stdio`` subprocesses.
         url: Endpoint URL for ``streamable_http`` servers.
         headers: HTTP headers supplied to ``streamable_http`` servers.
+        auth_type: Authentication mode for HTTP servers (``none`` or ``oauth``).
+        oauth_scope: Optional space-delimited OAuth scope override.
+        oauth_client_id: Optional pre-registered OAuth client ID.
+        oauth_client_secret: Optional pre-registered OAuth client secret.
         enabled: Whether the server is enabled for connection and tool use.
 
     Returns:
@@ -82,6 +91,8 @@ async def create_server(
     """
     slug = await _generate_unique_slug(session, name)
     now = utc_now()
+    is_http = transport == "streamable_http"
+    is_oauth = is_http and auth_type == "oauth"
     server = McpServer(
         name=name,
         slug=slug,
@@ -89,8 +100,12 @@ async def create_server(
         command=command if transport == "stdio" else None,
         args=list(args or []) if transport == "stdio" else [],
         env=dict(env or {}) if transport == "stdio" else {},
-        url=url if transport == "streamable_http" else None,
-        headers=dict(headers or {}) if transport == "streamable_http" else {},
+        url=url if is_http else None,
+        headers=dict(headers or {}) if is_http else {},
+        auth_type="oauth" if is_oauth else "none",
+        oauth_scope=oauth_scope if is_oauth else None,
+        oauth_client_id=oauth_client_id if is_oauth else None,
+        oauth_client_secret=oauth_client_secret if is_oauth else None,
         enabled=enabled,
         created_at=now,
         updated_at=now,
@@ -134,23 +149,17 @@ async def update_server(
     env: dict[str, str] | None = None,
     url: str | None = None,
     headers: dict[str, str] | None = None,
+    auth_type: str | None = None,
+    oauth_scope: Any = UNSET,
+    oauth_client_id: Any = UNSET,
+    oauth_client_secret: str | None = None,
     enabled: bool | None = None,
 ) -> McpServer | None:
     """Update mutable fields on an existing MCP server configuration.
 
-    Args:
-        session: Active async database session.
-        mcp_server_id: Identifier of the server to update.
-        name: Optional new display name (regenerates ``slug`` when changed).
-        command: Optional replacement executable (``stdio`` only).
-        args: Optional replacement CLI argument list (``stdio`` only).
-        env: Optional replacement environment dict (``None`` preserves existing secrets).
-        url: Optional replacement endpoint URL (``streamable_http`` only).
-        headers: Optional replacement HTTP headers (``None`` preserves existing secrets).
-        enabled: Optional enabled flag.
-
-    Returns:
-        Updated ``McpServer`` row, or ``None`` if not found.
+    Clears stored OAuth tokens and DCR client metadata automatically whenever
+    ``url``, ``oauth_client_id``, or ``auth_type`` changes so stale credentials
+    are never sent to a different endpoint or client.
     """
     server = await session.get(McpServer, mcp_server_id)
     if server is None:
@@ -169,14 +178,49 @@ async def update_server(
         if env is not None:
             server.env = env
     elif server.transport == "streamable_http":
-        if url is not None:
+        credentials_invalidated = False
+        if url is not None and url != server.url:
             server.url = url
+            credentials_invalidated = True
         if headers is not None:
             server.headers = headers
+        if auth_type is not None and auth_type != server.auth_type:
+            server.auth_type = auth_type
+            credentials_invalidated = True
+            if auth_type != "oauth":
+                server.oauth_scope = None
+                server.oauth_client_id = None
+                server.oauth_client_secret = None
+        if oauth_scope is not UNSET:
+            server.oauth_scope = oauth_scope
+        if oauth_client_id is not UNSET and oauth_client_id != server.oauth_client_id:
+            server.oauth_client_id = oauth_client_id
+            credentials_invalidated = True
+        if oauth_client_secret is not None:
+            server.oauth_client_secret = oauth_client_secret
+        if credentials_invalidated:
+            server.oauth_tokens = None
+            server.oauth_client_info = None
     if enabled is not None:
         server.enabled = enabled
     server.updated_at = utc_now()
 
+    await session.commit()
+    await session.refresh(server)
+    return server
+
+
+async def clear_oauth_credentials(
+    session: AsyncSession,
+    mcp_server_id: uuid.UUID,
+) -> McpServer | None:
+    """Remove stored OAuth tokens and DCR client info for a server."""
+    server = await session.get(McpServer, mcp_server_id)
+    if server is None:
+        return None
+    server.oauth_tokens = None
+    server.oauth_client_info = None
+    server.updated_at = utc_now()
     await session.commit()
     await session.refresh(server)
     return server

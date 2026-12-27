@@ -11,14 +11,21 @@ from urllib.parse import urlparse
 
 from fastapi import Request
 from mcp import ClientSession, StdioServerParameters
+from mcp.client.auth import OAuthClientProvider, OAuthFlowError
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import (
     create_mcp_http_client,
     streamable_http_client,
 )
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from solace.db.models import McpServer
+from solace.db.session import get_session_factory
 from solace.schemas.mcp import McpConnectionStatus, McpToolInfo
+from solace.services.mcp_oauth import (
+    PendingOAuthFlow,
+    build_readonly_oauth_provider,
+)
 
 MAX_QUALIFIED_TOOL_NAME_LENGTH = 64
 _SAFE_IDENT_RE = re.compile(r"[^a-zA-Z0-9_-]+")
@@ -39,7 +46,17 @@ def _unwrap_exception_message(exc: BaseException) -> str:
                 messages.append(msg)
         if messages:
             return "; ".join(messages)
+    if isinstance(exc, OAuthFlowError) and "No redirect handler" in str(exc):
+        return "OAuth sign-in required. Click 'Sign in' to authorize this server."
     return str(exc) or exc.__class__.__name__
+
+
+def _strip_authorization_header(headers: dict[str, str] | None) -> dict[str, str] | None:
+    """Drop manual Authorization headers so OAuthClientProvider owns bearer tokens."""
+    if not headers:
+        return None
+    cleaned = {k: v for k, v in headers.items() if k.lower() != "authorization"}
+    return cleaned or None
 
 
 def validate_http_mcp_url(url: str, *, is_hosted: bool = False) -> None:
@@ -161,9 +178,14 @@ class McpManager:
     within the exact same task.
     """
 
-    def __init__(self, default_timeout_seconds: int = 30) -> None:
+    def __init__(
+        self,
+        default_timeout_seconds: int = 30,
+        oauth_callback_url: str = "http://127.0.0.1:8000/api/mcp/oauth/callback",
+    ) -> None:
         """Initialize an empty MCP session manager."""
         self._default_timeout_seconds = default_timeout_seconds
+        self._oauth_callback_url = oauth_callback_url
         self._runtimes: dict[uuid.UUID, _ServerRuntime] = {}
         self._tool_index: dict[str, tuple[uuid.UUID, str]] = {}
 
@@ -208,12 +230,20 @@ class McpManager:
         self,
         runtime: _ServerRuntime,
         session: ClientSession,
+        *,
+        oauth_flow: PendingOAuthFlow | None = None,
     ) -> None:
         """Initialize an open MCP session, discover tools, and wait until stopped."""
-        await asyncio.wait_for(
-            session.initialize(),
-            timeout=self._default_timeout_seconds,
-        )
+        if oauth_flow is None:
+            await asyncio.wait_for(
+                session.initialize(),
+                timeout=self._default_timeout_seconds,
+            )
+        else:
+            # Interactive OAuth waits for user browser consent inside initialize();
+            # PendingOAuthFlow enforces the overall flow TTL.
+            await session.initialize()
+
         tools_result = await asyncio.wait_for(
             session.list_tools(),
             timeout=self._default_timeout_seconds,
@@ -240,6 +270,8 @@ class McpManager:
         runtime.error_detail = None
         self._rebuild_tool_index()
         runtime.ready_event.set()
+        if oauth_flow is not None:
+            oauth_flow.mark_connected()
 
         # Keep the session alive until disconnect/shutdown signals stop_event.
         await runtime.stop_event.wait()
@@ -251,6 +283,8 @@ class McpManager:
         stdio_params: StdioServerParameters | None = None,
         http_url: str | None = None,
         http_headers: dict[str, str] | None = None,
+        oauth_provider: OAuthClientProvider | None = None,
+        oauth_flow: PendingOAuthFlow | None = None,
     ) -> None:
         """Own one MCP transport + ``ClientSession`` lifecycle inside a single task."""
         try:
@@ -268,8 +302,14 @@ class McpManager:
             elif runtime.transport == "streamable_http":
                 if not http_url:
                     raise ValueError("Missing HTTP MCP URL")
+                headers = (
+                    _strip_authorization_header(http_headers)
+                    if oauth_provider is not None
+                    else (http_headers or None)
+                )
                 async with create_mcp_http_client(
-                    headers=http_headers or None
+                    headers=headers,
+                    auth=oauth_provider,
                 ) as http_client:
                     async with streamable_http_client(
                         http_url,
@@ -277,15 +317,26 @@ class McpManager:
                         terminate_on_close=True,
                     ) as (read_stream, write_stream):
                         async with ClientSession(read_stream, write_stream) as session:
-                            await self._run_connected_session(runtime, session)
+                            await self._run_connected_session(
+                                runtime,
+                                session,
+                                oauth_flow=oauth_flow,
+                            )
             else:
                 raise ValueError(f"Unsupported MCP transport: {runtime.transport}")
+        except asyncio.CancelledError:
+            if oauth_flow is not None:
+                oauth_flow.cancel()
+            raise
         except Exception as exc:
+            error_msg = _unwrap_exception_message(exc)
             runtime.status = "error"
-            runtime.error_detail = _unwrap_exception_message(exc)
+            runtime.error_detail = error_msg
             runtime.tools = []
             self._rebuild_tool_index()
             runtime.ready_event.set()
+            if oauth_flow is not None:
+                oauth_flow.mark_failed(error_msg)
         finally:
             runtime.session = None
             runtime.tools = []
@@ -293,25 +344,55 @@ class McpManager:
                 runtime.status = "disconnected"
             self._rebuild_tool_index()
 
-    async def connect_server(self, server: McpServer) -> list[McpToolInfo]:
+    def _spawn_session(
+        self,
+        server: McpServer,
+        *,
+        task_name: str,
+        stdio_params: StdioServerParameters | None = None,
+        http_url: str | None = None,
+        http_headers: dict[str, str] | None = None,
+        oauth_provider: OAuthClientProvider | None = None,
+        oauth_flow: PendingOAuthFlow | None = None,
+    ) -> _ServerRuntime:
+        runtime = _ServerRuntime(
+            mcp_server_id=server.id,
+            server_name=server.name,
+            slug=server.slug,
+            transport=server.transport,
+        )
+        self._runtimes[server.id] = runtime
+        runtime.task = asyncio.create_task(
+            self._run_server_session(
+                runtime,
+                stdio_params=stdio_params,
+                http_url=http_url,
+                http_headers=http_headers,
+                oauth_provider=oauth_provider,
+                oauth_flow=oauth_flow,
+            ),
+            name=task_name,
+        )
+        return runtime
+
+    async def connect_server(
+        self,
+        server: McpServer,
+        *,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
+    ) -> list[McpToolInfo]:
         """Connect to a configured ``stdio`` or ``streamable_http`` MCP server.
 
-        Replaces any existing active session for the same server ID.
-
-        Args:
-            server: Persisted ``McpServer`` row to connect and discover tools from.
-
-        Returns:
-            List of discovered ``McpToolInfo`` objects.
-
-        Raises:
-            McpConnectionError: If validation, connection, handshake, or discovery fails.
+        Replaces any existing active session for the same server ID. For OAuth
+        servers, uses stored tokens (and automatic refresh) without opening a
+        browser prompt; raises ``McpConnectionError`` if sign-in is required.
         """
         await self.disconnect_server(server.id)
 
         stdio_params: StdioServerParameters | None = None
         http_url: str | None = None
         http_headers: dict[str, str] | None = None
+        oauth_provider: OAuthClientProvider | None = None
 
         if server.transport == "stdio":
             if not server.command:
@@ -334,24 +415,22 @@ class McpManager:
                 raise McpConnectionError(str(exc)) from exc
             http_url = server.url
             http_headers = dict(server.headers or {})
+            if server.auth_type == "oauth":
+                oauth_provider = build_readonly_oauth_provider(
+                    server=server,
+                    session_factory=session_factory or get_session_factory(),
+                    callback_url=self._oauth_callback_url,
+                )
         else:
             raise McpConnectionError(f"Unsupported MCP transport: {server.transport}")
 
-        runtime = _ServerRuntime(
-            mcp_server_id=server.id,
-            server_name=server.name,
-            slug=server.slug,
-            transport=server.transport,
-        )
-        self._runtimes[server.id] = runtime
-        runtime.task = asyncio.create_task(
-            self._run_server_session(
-                runtime,
-                stdio_params=stdio_params,
-                http_url=http_url,
-                http_headers=http_headers,
-            ),
-            name=f"mcp-server-{server.slug}",
+        runtime = self._spawn_session(
+            server,
+            task_name=f"mcp-server-{server.slug}",
+            stdio_params=stdio_params,
+            http_url=http_url,
+            http_headers=http_headers,
+            oauth_provider=oauth_provider,
         )
 
         await runtime.ready_event.wait()
@@ -360,6 +439,57 @@ class McpManager:
                 runtime.error_detail or f"Failed to connect to MCP server '{server.name}'"
             )
         return list(runtime.tools)
+
+    async def start_oauth_connect(
+        self,
+        server: McpServer,
+        *,
+        oauth_flow: PendingOAuthFlow,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
+    ) -> str:
+        """Start a background MCP session for an interactive OAuth sign-in flow.
+
+        Returns the provider consent URL as soon as discovery and DCR finish.
+        The background task stays paused inside ``OAuthClientProvider`` until
+        ``oauth_flow.deliver_callback()`` supplies the authorization ``code``.
+        """
+        if server.transport != "streamable_http" or server.auth_type != "oauth":
+            raise McpConnectionError(
+                f"MCP server '{server.name}' is not configured for OAuth"
+            )
+        if not server.url:
+            raise McpConnectionError(f"MCP server '{server.name}' is missing a URL")
+
+        await self.disconnect_server(server.id)
+        oauth_provider = oauth_flow.build_provider(
+            server=server,
+            session_factory=session_factory or get_session_factory(),
+            callback_url=self._oauth_callback_url,
+        )
+
+        self._spawn_session(
+            server,
+            task_name=f"mcp-oauth-{server.slug}",
+            http_url=server.url,
+            http_headers=dict(server.headers or {}),
+            oauth_provider=oauth_provider,
+            oauth_flow=oauth_flow,
+        )
+
+        try:
+            return await oauth_flow.wait_for_redirect(
+                timeout=self._default_timeout_seconds
+            )
+        except TimeoutError as exc:
+            oauth_flow.cancel("Timed out starting OAuth sign-in.")
+            await self.disconnect_server(server.id)
+            raise McpConnectionError(
+                f"Timed out starting OAuth sign-in for '{server.name}'"
+            ) from exc
+        except Exception as exc:
+            oauth_flow.cancel(str(exc))
+            await self.disconnect_server(server.id)
+            raise McpConnectionError(str(exc)) from exc
 
     async def disconnect_server(self, mcp_server_id: uuid.UUID) -> None:
         """Gracefully terminate a running MCP server session without deleting config."""

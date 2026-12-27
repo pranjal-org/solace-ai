@@ -139,3 +139,68 @@ async def test_mcp_hosted_mode_blocks_stdio_and_private_http_allows_https(
         assert body["url"] == "https://api.githubcopilot.com/mcp/"
         assert body["header_keys"] == ["Authorization"]
         assert "super-secret-http" not in res.text
+
+
+async def test_mcp_oauth_crud_masking_callback_and_logout(
+    async_client: AsyncClient,
+) -> None:
+    # stdio servers cannot use OAuth.
+    bad_res = await async_client.post(
+        "/api/mcp/servers",
+        json={
+            "name": "Bad OAuth Stdio",
+            "transport": "stdio",
+            "command": "echo",
+            "auth_type": "oauth",
+        },
+    )
+    assert bad_res.status_code == 422
+
+    # Create OAuth HTTP server with pre-registered client secret and verify masking.
+    create_res = await async_client.post(
+        "/api/mcp/servers",
+        json={
+            "name": "Notion Remote",
+            "transport": "streamable_http",
+            "url": "https://mcp.notion.com/mcp",
+            "auth_type": "oauth",
+            "oauth_scope": "read write",
+            "oauth_client_id": "client-123",
+            "oauth_client_secret": "ultra-secret-oauth",
+        },
+    )
+    assert create_res.status_code == 201
+    created = create_res.json()
+    assert created["auth_type"] == "oauth"
+    assert created["oauth_scope"] == "read write"
+    assert created["oauth_client_id"] == "client-123"
+    assert created["oauth_has_client_secret"] is True
+    assert created["oauth_status"] == "none"
+    assert "ultra-secret-oauth" not in create_res.text
+    assert "oauth_tokens" not in create_res.text
+    assert "oauth_client_info" not in create_res.text
+
+    server_id = created["id"]
+
+    # Unknown/expired callback state returns 400 HTML page safely.
+    cb_res = await async_client.get(
+        "/api/mcp/oauth/callback",
+        params={"state": "invalid-state", "error_description": "<script>alert(1)</script>"},
+    )
+    assert cb_res.status_code == 400
+    assert "<script>alert(1)</script>" not in cb_res.text
+    assert cb_res.headers.get("x-content-type-options") == "nosniff"
+
+    # Disconnect clears OAuth tokens and preserves user-entered client_id/secret flag.
+    disconnect_res = await async_client.post(f"/api/mcp/servers/{server_id}/disconnect")
+    assert disconnect_res.status_code == 200
+    disconnected = disconnect_res.json()
+    assert disconnected["oauth_status"] == "none"
+    assert disconnected["oauth_client_id"] == "client-123"
+    assert disconnected["oauth_has_client_secret"] is True
+
+    # Config exposes callback URL.
+    cfg_res = await async_client.get("/api/config")
+    assert cfg_res.status_code == 200
+    cfg = cfg_res.json()
+    assert cfg["oauth_callback_url"].endswith("/api/mcp/oauth/callback")

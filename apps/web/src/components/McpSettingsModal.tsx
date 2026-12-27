@@ -1,7 +1,11 @@
 import {
   AlertCircle,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
+  ExternalLink,
+  LogIn,
   Pencil,
   Plug,
   PlugZap,
@@ -11,6 +15,7 @@ import {
 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import type {
+  McpAuthType,
   McpServer,
   McpServerCreateRequest,
   McpServerUpdateRequest,
@@ -23,12 +28,14 @@ interface McpSettingsModalProps {
   open: boolean;
   onClose: () => void;
   mcpStdioEnabled: boolean;
+  oauthCallbackUrl: string;
   servers: McpServer[];
   rules: ToolApprovalRule[];
   toolsByServerId: Record<string, McpToolInfo[]>;
   loading: boolean;
   busyServerId: string | null;
   error: string | null;
+  popupBlockedUrl: string | null;
   onAddServer: (request: McpServerCreateRequest) => Promise<McpServer | null>;
   onEditServer: (
     mcpServerId: string,
@@ -37,9 +44,11 @@ interface McpSettingsModalProps {
   onRemoveServer: (mcpServerId: string) => Promise<boolean>;
   onConnectServer: (mcpServerId: string) => Promise<boolean>;
   onDisconnectServer: (mcpServerId: string) => Promise<boolean>;
+  onStartOAuthSignIn: (mcpServerId: string) => Promise<boolean>;
   onLoadServerTools: (mcpServerId: string) => Promise<McpToolInfo[]>;
   onRevokeRule: (ruleId: string) => Promise<boolean>;
   onDismissError: () => void;
+  onDismissPopupBlockedUrl: () => void;
 }
 
 interface EnvEntry {
@@ -58,36 +67,46 @@ export function McpSettingsModal({
   open,
   onClose,
   mcpStdioEnabled,
+  oauthCallbackUrl,
   servers,
   rules,
   toolsByServerId,
   loading,
   busyServerId,
   error,
+  popupBlockedUrl,
   onAddServer,
   onEditServer,
   onRemoveServer,
   onConnectServer,
   onDisconnectServer,
+  onStartOAuthSignIn,
   onLoadServerTools,
   onRevokeRule,
   onDismissError,
+  onDismissPopupBlockedUrl,
 }: McpSettingsModalProps) {
   const [tab, setTab] = useState<"servers" | "permissions">("servers");
   const [showForm, setShowForm] = useState(false);
   const [editingServer, setEditingServer] = useState<McpServer | null>(null);
   const [expandedToolsId, setExpandedToolsId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [showOAuthAdvanced, setShowOAuthAdvanced] = useState(false);
+  const [copiedCallback, setCopiedCallback] = useState(false);
 
   const [transport, setTransport] = useState<McpTransport>(() =>
     mcpStdioEnabled ? "stdio" : "streamable_http",
   );
+  const [authType, setAuthType] = useState<McpAuthType>("none");
   const [name, setName] = useState("");
   const [command, setCommand] = useState("");
   const [argsText, setArgsText] = useState("");
   const [url, setUrl] = useState("");
   const [envRows, setEnvRows] = useState<EnvEntry[]>([]);
   const [headerRows, setHeaderRows] = useState<EnvEntry[]>([]);
+  const [oauthScope, setOauthScope] = useState("");
+  const [oauthClientId, setOauthClientId] = useState("");
+  const [oauthClientSecret, setOauthClientSecret] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
@@ -112,12 +131,17 @@ export function McpSettingsModal({
     setShowForm(false);
     setEditingServer(null);
     setTransport(mcpStdioEnabled ? "stdio" : "streamable_http");
+    setAuthType("none");
     setName("");
     setCommand("");
     setArgsText("");
     setUrl("");
     setEnvRows([]);
     setHeaderRows([]);
+    setOauthScope("");
+    setOauthClientId("");
+    setOauthClientSecret("");
+    setShowOAuthAdvanced(false);
     setEnabled(true);
   };
 
@@ -129,6 +153,7 @@ export function McpSettingsModal({
   const openEditForm = (server: McpServer) => {
     setEditingServer(server);
     setTransport(server.transport);
+    setAuthType(server.auth_type);
     setName(server.name);
     setCommand(server.command ?? "");
     setArgsText(server.args.join("\n"));
@@ -136,8 +161,28 @@ export function McpSettingsModal({
     // Secret values are never returned from backend; keep blank unless user enters replacements.
     setEnvRows([]);
     setHeaderRows([]);
+    setOauthScope(server.oauth_scope ?? "");
+    setOauthClientId(server.oauth_client_id ?? "");
+    setOauthClientSecret("");
+    setShowOAuthAdvanced(
+      Boolean(
+        server.oauth_scope ||
+          server.oauth_client_id ||
+          server.oauth_has_client_secret,
+      ),
+    );
     setEnabled(server.enabled);
     setShowForm(true);
+  };
+
+  const handleCopyCallbackUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(oauthCallbackUrl);
+      setCopiedCallback(true);
+      window.setTimeout(() => setCopiedCallback(false), 1800);
+    } catch {
+      // Clipboard API may be unavailable in insecure contexts.
+    }
   };
 
   const buildKvDict = (rows: EnvEntry[]): Record<string, string> => {
@@ -185,10 +230,19 @@ export function McpSettingsModal({
             : {
                 name: name.trim(),
                 url: url.trim(),
+                auth_type: authType,
                 enabled,
-                ...(Object.keys(headerDict).length > 0
-                  ? { headers: headerDict }
-                  : {}),
+                ...(authType === "oauth"
+                  ? {
+                      oauth_scope: oauthScope.trim() || null,
+                      oauth_client_id: oauthClientId.trim() || null,
+                      ...(oauthClientSecret.trim()
+                        ? { oauth_client_secret: oauthClientSecret.trim() }
+                        : {}),
+                    }
+                  : Object.keys(headerDict).length > 0
+                    ? { headers: headerDict }
+                    : {}),
               };
         const updated = await onEditServer(editingServer.id, updatePayload);
         if (updated) {
@@ -209,8 +263,15 @@ export function McpSettingsModal({
                 name: name.trim(),
                 transport: "streamable_http",
                 url: url.trim(),
-                headers: headerDict,
+                auth_type: authType,
                 enabled,
+                ...(authType === "oauth"
+                  ? {
+                      oauth_scope: oauthScope.trim() || null,
+                      oauth_client_id: oauthClientId.trim() || null,
+                      oauth_client_secret: oauthClientSecret.trim() || null,
+                    }
+                  : { headers: headerDict }),
               };
         const created = await onAddServer(createPayload);
         if (created) {
@@ -238,6 +299,36 @@ export function McpSettingsModal({
     if (status === "error") return "bg-[#FF3B30]";
     if (status === "connecting") return "bg-[#FF9500] animate-pulse";
     return "bg-[#C7C7CC]";
+  };
+
+  const renderOAuthBadge = (server: McpServer) => {
+    if (server.auth_type !== "oauth") return null;
+    if (server.oauth_status === "pending") {
+      return (
+        <span className="rounded-md bg-[#FFF4E5] px-1.5 py-0.5 text-[10px] font-medium text-[#B25E09] ring-1 ring-[#FF9500]/20 animate-pulse">
+          Awaiting sign-in…
+        </span>
+      );
+    }
+    if (server.oauth_status === "authorized") {
+      return (
+        <span className="rounded-md bg-[#EAF8EE] px-1.5 py-0.5 text-[10px] font-medium text-[#1F7A38] ring-1 ring-[#34C759]/20">
+          Authorized
+        </span>
+      );
+    }
+    if (server.oauth_status === "expired") {
+      return (
+        <span className="rounded-md bg-[#FFF4E5] px-1.5 py-0.5 text-[10px] font-medium text-[#B25E09] ring-1 ring-[#FF9500]/20">
+          Token expired
+        </span>
+      );
+    }
+    return (
+      <span className="rounded-md bg-black/[0.04] px-1.5 py-0.5 text-[10px] font-medium text-[#6E6E73]">
+        Sign-in required
+      </span>
+    );
   };
 
   return (
@@ -319,6 +410,32 @@ export function McpSettingsModal({
                 onClick={onDismissError}
                 aria-label="Dismiss error"
                 className="rounded-md p-0.5 hover:bg-[#FF3B30]/10"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {popupBlockedUrl && (
+            <div className="mb-4 flex items-start justify-between gap-2 rounded-xl bg-[#EEF5FF] px-3.5 py-2.5 text-xs text-[#0051B3] ring-1 ring-[#007AFF]/15">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span>Your browser blocked the sign-in popup.</span>
+                <a
+                  href={popupBlockedUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={onDismissPopupBlockedUrl}
+                  className="inline-flex items-center gap-1 font-semibold underline hover:text-[#003D86]"
+                >
+                  Open sign-in page
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </a>
+              </div>
+              <button
+                type="button"
+                onClick={onDismissPopupBlockedUrl}
+                aria-label="Dismiss popup notice"
+                className="rounded-md p-0.5 hover:bg-[#007AFF]/10"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -549,82 +666,239 @@ export function McpSettingsModal({
                       </label>
 
                       <div>
-                        <div className="mb-1.5 flex items-center justify-between">
-                          <span className="font-medium text-[#1D1D1F]">
-                            HTTP headers
-                          </span>
+                        <span className="mb-1.5 block font-medium text-[#1D1D1F]">
+                          Authentication
+                        </span>
+                        <div className="inline-flex rounded-[10px] bg-black/[0.06] p-0.5">
                           <button
                             type="button"
-                            onClick={() =>
-                              setHeaderRows((prev) => [
-                                ...prev,
-                                { key: "", value: "" },
-                              ])
-                            }
-                            className="text-[11.5px] font-medium text-[#007AFF] hover:text-[#0066D6]"
+                            onClick={() => setAuthType("none")}
+                            className={`rounded-[8px] px-3 py-1 text-[12px] font-medium transition ${
+                              authType === "none"
+                                ? "bg-white text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
+                                : "text-[#6E6E73] hover:text-[#1D1D1F]"
+                            }`}
                           >
-                            + Add header
+                            None / Headers
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAuthType("oauth")}
+                            className={`rounded-[8px] px-3 py-1 text-[12px] font-medium transition ${
+                              authType === "oauth"
+                                ? "bg-white text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
+                                : "text-[#6E6E73] hover:text-[#1D1D1F]"
+                            }`}
+                          >
+                            OAuth 2.1
                           </button>
                         </div>
-                        {editingServer &&
-                          editingServer.header_keys.length > 0 && (
-                            <p className="mb-1.5 text-[11px] text-[#6E6E73]">
-                              Saved header keys:{" "}
-                              <span className="font-mono text-[#1D1D1F]">
-                                {editingServer.header_keys.join(", ")}
-                              </span>
-                              . Leave empty to keep existing secrets.
-                            </p>
-                          )}
-                        <div className="space-y-1.5">
-                          {headerRows.map((row, idx) => (
-                            <div key={idx} className="flex items-center gap-2">
+                      </div>
+
+                      {authType === "oauth" ? (
+                        <div className="space-y-3 rounded-xl bg-white/80 p-3 ring-1 ring-black/[0.06]">
+                          <p className="text-[11.5px] leading-relaxed text-[#6E6E73]">
+                            Uses PKCE (<code className="font-mono">S256</code>)
+                            and automatic client registration where supported.
+                            Save this server, then click{" "}
+                            <span className="font-medium text-[#1D1D1F]">
+                              Sign in
+                            </span>
+                            .
+                          </p>
+
+                          <div>
+                            <span className="mb-1 block text-[11px] font-medium text-[#6E6E73]">
+                              Callback URL
+                            </span>
+                            <div className="flex items-center gap-1.5">
                               <input
                                 type="text"
-                                value={row.key}
-                                onChange={(e) =>
-                                  setHeaderRows((prev) =>
-                                    prev.map((item, i) =>
-                                      i === idx
-                                        ? { ...item, key: e.target.value }
-                                        : item,
-                                    ),
-                                  )
-                                }
-                                placeholder="Authorization"
-                                className="w-2/5 rounded-[10px] bg-white px-2.5 py-1.5 font-mono text-[11.5px] ring-1 ring-black/[0.10] focus:outline-none focus:ring-[3px] focus:ring-[#007AFF]/20"
-                              />
-                              <input
-                                type="password"
-                                value={row.value}
-                                onChange={(e) =>
-                                  setHeaderRows((prev) =>
-                                    prev.map((item, i) =>
-                                      i === idx
-                                        ? { ...item, value: e.target.value }
-                                        : item,
-                                    ),
-                                  )
-                                }
-                                placeholder="Bearer ..."
-                                className="flex-1 rounded-[10px] bg-white px-2.5 py-1.5 font-mono text-[11.5px] ring-1 ring-black/[0.10] focus:outline-none focus:ring-[3px] focus:ring-[#007AFF]/20"
+                                readOnly
+                                value={oauthCallbackUrl}
+                                className="flex-1 rounded-[10px] bg-[#F5F5F7] px-2.5 py-1.5 font-mono text-[11px] text-[#1D1D1F] ring-1 ring-black/[0.06] focus:outline-none"
                               />
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setHeaderRows((prev) =>
-                                    prev.filter((_, i) => i !== idx),
-                                  )
-                                }
-                                aria-label="Remove header"
-                                className="rounded-lg p-1 text-[#86868B] hover:bg-black/[0.06] hover:text-[#1D1D1F]"
+                                onClick={() => void handleCopyCallbackUrl()}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-[10px] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#1D1D1F] ring-1 ring-black/[0.10] transition hover:bg-[#F5F5F7]"
                               >
-                                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                                {copiedCallback ? (
+                                  <>
+                                    <Check
+                                      className="h-3 w-3 text-[#34C759]"
+                                      aria-hidden="true"
+                                    />
+                                    Copied
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy
+                                      className="h-3 w-3"
+                                      aria-hidden="true"
+                                    />
+                                    Copy
+                                  </>
+                                )}
                               </button>
                             </div>
-                          ))}
+                          </div>
+
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setShowOAuthAdvanced((prev) => !prev)
+                              }
+                              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#6E6E73] transition hover:text-[#1D1D1F]"
+                            >
+                              {showOAuthAdvanced ? (
+                                <ChevronDown
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <ChevronRight
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              Advanced (optional pre-registered client)
+                            </button>
+
+                            {showOAuthAdvanced && (
+                              <div className="mt-2.5 space-y-2.5">
+                                <label className="block">
+                                  <span className="mb-1 block text-[11px] font-medium text-[#1D1D1F]">
+                                    Scopes (space-separated)
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={oauthScope}
+                                    onChange={(e) =>
+                                      setOauthScope(e.target.value)
+                                    }
+                                    placeholder="read:user repo"
+                                    className={`${INPUT_CLASS} font-mono`}
+                                  />
+                                </label>
+                                <div className="grid gap-2.5 sm:grid-cols-2">
+                                  <label className="block">
+                                    <span className="mb-1 block text-[11px] font-medium text-[#1D1D1F]">
+                                      Client ID
+                                    </span>
+                                    <input
+                                      type="text"
+                                      value={oauthClientId}
+                                      onChange={(e) =>
+                                        setOauthClientId(e.target.value)
+                                      }
+                                      placeholder="Optional"
+                                      className={`${INPUT_CLASS} font-mono`}
+                                    />
+                                  </label>
+                                  <label className="block">
+                                    <span className="mb-1 block text-[11px] font-medium text-[#1D1D1F]">
+                                      Client Secret
+                                    </span>
+                                    <input
+                                      type="password"
+                                      value={oauthClientSecret}
+                                      onChange={(e) =>
+                                        setOauthClientSecret(e.target.value)
+                                      }
+                                      placeholder={
+                                        editingServer?.oauth_has_client_secret
+                                          ? "Saved — leave blank to keep"
+                                          : "Optional"
+                                      }
+                                      className={`${INPUT_CLASS} font-mono`}
+                                    />
+                                  </label>
+                                </div>
+                              </div>
+                            )}
+                          </div>
                         </div>
-                      </div>
+                      ) : (
+                        <div>
+                          <div className="mb-1.5 flex items-center justify-between">
+                            <span className="font-medium text-[#1D1D1F]">
+                              HTTP headers
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setHeaderRows((prev) => [
+                                  ...prev,
+                                  { key: "", value: "" },
+                                ])
+                              }
+                              className="text-[11.5px] font-medium text-[#007AFF] hover:text-[#0066D6]"
+                            >
+                              + Add header
+                            </button>
+                          </div>
+                          {editingServer &&
+                            editingServer.header_keys.length > 0 && (
+                              <p className="mb-1.5 text-[11px] text-[#6E6E73]">
+                                Saved header keys:{" "}
+                                <span className="font-mono text-[#1D1D1F]">
+                                  {editingServer.header_keys.join(", ")}
+                                </span>
+                                . Leave empty to keep existing secrets.
+                              </p>
+                            )}
+                          <div className="space-y-1.5">
+                            {headerRows.map((row, idx) => (
+                              <div key={idx} className="flex items-center gap-2">
+                                <input
+                                  type="text"
+                                  value={row.key}
+                                  onChange={(e) =>
+                                    setHeaderRows((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx
+                                          ? { ...item, key: e.target.value }
+                                          : item,
+                                      ),
+                                    )
+                                  }
+                                  placeholder="Authorization"
+                                  className="w-2/5 rounded-[10px] bg-white px-2.5 py-1.5 font-mono text-[11.5px] ring-1 ring-black/[0.10] focus:outline-none focus:ring-[3px] focus:ring-[#007AFF]/20"
+                                />
+                                <input
+                                  type="password"
+                                  value={row.value}
+                                  onChange={(e) =>
+                                    setHeaderRows((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx
+                                          ? { ...item, value: e.target.value }
+                                          : item,
+                                      ),
+                                    )
+                                  }
+                                  placeholder="Bearer ..."
+                                  className="flex-1 rounded-[10px] bg-white px-2.5 py-1.5 font-mono text-[11.5px] ring-1 ring-black/[0.10] focus:outline-none focus:ring-[3px] focus:ring-[#007AFF]/20"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setHeaderRows((prev) =>
+                                      prev.filter((_, i) => i !== idx),
+                                    )
+                                  }
+                                  aria-label="Remove header"
+                                  className="rounded-lg p-1 text-[#86868B] hover:bg-black/[0.06] hover:text-[#1D1D1F]"
+                                >
+                                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </>
                   )}
 
@@ -689,6 +963,7 @@ export function McpSettingsModal({
                               <span className="rounded-md bg-white px-1.5 py-0.5 font-mono text-[10px] text-[#6E6E73] ring-1 ring-black/[0.05]">
                                 {server.transport}
                               </span>
+                              {renderOAuthBadge(server)}
                               {!server.enabled && (
                                 <span className="rounded-md bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-[#6E6E73]">
                                   disabled
@@ -741,6 +1016,22 @@ export function McpSettingsModal({
                               >
                                 <Plug className="h-3 w-3" aria-hidden="true" />
                                 Disconnect
+                              </button>
+                            ) : server.auth_type === "oauth" &&
+                              server.oauth_status !== "authorized" ? (
+                              <button
+                                type="button"
+                                disabled={isBusy || !server.enabled}
+                                onClick={() =>
+                                  void onStartOAuthSignIn(server.id)
+                                }
+                                className="inline-flex items-center gap-1 rounded-full bg-[#007AFF] px-3 py-1 text-[11.5px] font-medium text-white shadow-xs transition hover:bg-[#0066D6] disabled:opacity-50"
+                              >
+                                <LogIn
+                                  className="h-3 w-3"
+                                  aria-hidden="true"
+                                />
+                                {isBusy ? "Starting..." : "Sign in"}
                               </button>
                             ) : (
                               <button

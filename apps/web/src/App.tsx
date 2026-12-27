@@ -8,7 +8,7 @@ import { useMcpServers } from "./hooks/useMcpServers";
 import { useThreadMessages } from "./hooks/useThreadMessages";
 import { useThreads } from "./hooks/useThreads";
 import { useThreadUsage } from "./hooks/useThreadUsage";
-import { type ConfigResponse, getConfig, getHealth } from "./lib/api";
+import { API_BASE_URL, type ConfigResponse, getConfig, getHealth } from "./lib/api";
 
 type ConnectionState =
   | { status: "loading" }
@@ -57,6 +57,10 @@ export function App() {
   const mcpStdioEnabled =
     connection.status === "connected" &&
     Boolean(connection.config.features.mcp_stdio);
+  const oauthCallbackUrl =
+    connection.status === "connected" && connection.config.oauth_callback_url
+      ? connection.config.oauth_callback_url
+      : `${API_BASE_URL}/api/mcp/oauth/callback`;
 
   const threadsState = useThreads(isConnected);
   const messagesState = useThreadMessages(
@@ -160,20 +164,24 @@ export function App() {
           open={mcpModalOpen}
           onClose={() => setMcpModalOpen(false)}
           mcpStdioEnabled={mcpStdioEnabled}
+          oauthCallbackUrl={oauthCallbackUrl}
           servers={mcpState.servers}
           rules={mcpState.rules}
           toolsByServerId={mcpState.toolsByServerId}
           loading={mcpState.loading}
           busyServerId={mcpState.busyServerId}
           error={mcpState.error}
+          popupBlockedUrl={mcpState.popupBlockedUrl}
           onAddServer={mcpState.addServer}
           onEditServer={mcpState.editServer}
           onRemoveServer={mcpState.removeServer}
           onConnectServer={mcpState.connectServer}
           onDisconnectServer={mcpState.disconnectServer}
+          onStartOAuthSignIn={mcpState.startOAuthSignIn}
           onLoadServerTools={mcpState.loadServerTools}
           onRevokeRule={mcpState.revokeRule}
           onDismissError={mcpState.dismissError}
+          onDismissPopupBlockedUrl={mcpState.dismissPopupBlockedUrl}
         />
       )}
     </div>

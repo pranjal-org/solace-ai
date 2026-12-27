@@ -13,6 +13,7 @@ import {
   listMcpServerTools,
   listMcpServers,
   listToolApprovalRules,
+  startMcpOAuth,
   updateMcpServer,
 } from "../lib/api";
 
@@ -31,6 +32,7 @@ export interface UseMcpServersResult {
   loading: boolean;
   busyServerId: string | null;
   error: string | null;
+  popupBlockedUrl: string | null;
   connectedServerCount: number;
   connectedToolCount: number;
   refresh: () => void;
@@ -42,9 +44,11 @@ export interface UseMcpServersResult {
   removeServer: (mcpServerId: string) => Promise<boolean>;
   connectServer: (mcpServerId: string) => Promise<boolean>;
   disconnectServer: (mcpServerId: string) => Promise<boolean>;
+  startOAuthSignIn: (mcpServerId: string) => Promise<boolean>;
   loadServerTools: (mcpServerId: string) => Promise<McpToolInfo[]>;
   revokeRule: (ruleId: string) => Promise<boolean>;
   dismissError: () => void;
+  dismissPopupBlockedUrl: () => void;
 }
 
 /**
@@ -60,6 +64,7 @@ export function useMcpServers(enabled: boolean): UseMcpServersResult {
   const [loading, setLoading] = useState(false);
   const [busyServerId, setBusyServerId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [popupBlockedUrl, setPopupBlockedUrl] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
 
   useEffect(() => {
@@ -105,6 +110,10 @@ export function useMcpServers(enabled: boolean): UseMcpServersResult {
 
   const dismissError = useCallback(() => {
     setError(null);
+  }, []);
+
+  const dismissPopupBlockedUrl = useCallback(() => {
+    setPopupBlockedUrl(null);
   }, []);
 
   const addServer = useCallback(
@@ -194,6 +203,39 @@ export function useMcpServers(enabled: boolean): UseMcpServersResult {
     [],
   );
 
+  // Poll backend status while any OAuth flow is pending so the UI updates
+  // reliably regardless of Cross-Origin-Opener-Policy, popups, or new tabs.
+  const hasPendingOAuth = useMemo(
+    () => servers.some((server) => server.oauth_status === "pending"),
+    [servers],
+  );
+
+  useEffect(() => {
+    if (!enabled || !hasPendingOAuth) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void listMcpServers()
+        .then((serverList) => {
+          setServers(serverList);
+          for (const server of serverList) {
+            if (
+              server.auth_type === "oauth" &&
+              server.status === "connected" &&
+              !toolsByServerId[server.id]
+            ) {
+              void loadServerTools(server.id);
+            }
+          }
+        })
+        .catch(() => {
+          // Transient polling errors are ignored; next tick retries.
+        });
+    }, 1500);
+
+    return () => window.clearInterval(timer);
+  }, [enabled, hasPendingOAuth, loadServerTools, toolsByServerId]);
+
   const connectServer = useCallback(
     async (mcpServerId: string): Promise<boolean> => {
       setBusyServerId(mcpServerId);
@@ -242,6 +284,47 @@ export function useMcpServers(enabled: boolean): UseMcpServersResult {
     [],
   );
 
+  const startOAuthSignIn = useCallback(
+    async (mcpServerId: string): Promise<boolean> => {
+      setBusyServerId(mcpServerId);
+      setError(null);
+      setPopupBlockedUrl(null);
+      try {
+        const { authorization_url } = await startMcpOAuth(mcpServerId);
+        setServers((prev) =>
+          prev.map((server) =>
+            server.id === mcpServerId
+              ? { ...server, oauth_status: "pending", error_detail: null }
+              : server,
+          ),
+        );
+
+        const width = 520;
+        const height = 680;
+        const left = window.screenX + Math.max(0, (window.outerWidth - width) / 2);
+        const top =
+          window.screenY + Math.max(0, (window.outerHeight - height) / 2);
+        const popup = window.open(
+          authorization_url,
+          "solace-mcp-oauth",
+          `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`,
+        );
+
+        if (!popup) {
+          setPopupBlockedUrl(authorization_url);
+        }
+        return true;
+      } catch (err) {
+        setError(toErrorMessage(err, "Unable to start OAuth sign-in."));
+        refresh();
+        return false;
+      } finally {
+        setBusyServerId(null);
+      }
+    },
+    [refresh],
+  );
+
   const revokeRule = useCallback(async (ruleId: string): Promise<boolean> => {
     setError(null);
     try {
@@ -276,6 +359,7 @@ export function useMcpServers(enabled: boolean): UseMcpServersResult {
     loading,
     busyServerId,
     error,
+    popupBlockedUrl,
     connectedServerCount,
     connectedToolCount,
     refresh,
@@ -284,8 +368,10 @@ export function useMcpServers(enabled: boolean): UseMcpServersResult {
     removeServer,
     connectServer,
     disconnectServer,
+    startOAuthSignIn,
     loadServerTools,
     revokeRule,
     dismissError,
+    dismissPopupBlockedUrl,
   };
 }

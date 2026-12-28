@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.1-flash-lite"
     gemini_thinking_level: ThinkingLevel | None = None
 
+    logfire_token: str | None = None
+
     enable_local_mcp_stdio: bool | None = None
     mcp_tool_timeout_seconds: int = 30
     mcp_max_tool_iterations: int = 4

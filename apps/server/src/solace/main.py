@@ -1,6 +1,9 @@
+import os
+import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+import logfire
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -11,11 +14,34 @@ from solace.api.mcp import router as mcp_router
 from solace.api.runs import router as runs_router
 from solace.api.threads import router as threads_router
 from solace.config import RuntimeMode, Settings, get_settings
-from solace.db.session import dispose_engine
+from solace.db.session import dispose_engine, get_engine
 from solace.services.approvals import ApprovalRegistry
 from solace.services.mcp_manager import McpManager
 from solace.services.mcp_oauth import OAuthFlowRegistry
 from solace.services.runs import RunRegistry
+
+_logfire_configured = False
+
+
+def _configure_logfire(cfg: Settings) -> None:
+    """Configure Logfire and global OpenTelemetry instrumentors once per process."""
+    global _logfire_configured
+    if _logfire_configured:
+        return
+    if cfg.logfire_token:
+        os.environ.setdefault(
+            "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT",
+            "SPAN_ONLY",
+        )
+    logfire.configure(
+        token=cfg.logfire_token,
+        service_name="solace-ai",
+        environment=cfg.runtime_mode,
+        send_to_logfire=False if "pytest" in sys.modules else "if-token-present",
+        console=False,
+    )
+    logfire.instrument_google_genai()
+    _logfire_configured = True
 
 
 class HealthResponse(BaseModel):
@@ -41,6 +67,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     Closes active MCP subprocess sessions and disposes the global SQLAlchemy
     engine on shutdown so resources release cleanly.
     """
+    logfire.instrument_sqlalchemy(engine=get_engine())
     yield
     mcp_manager: McpManager | None = getattr(app.state, "mcp_manager", None)
     if mcp_manager is not None:
@@ -64,6 +91,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if is_hosted and "*" in cfg.cors_origin_list:
         raise ValueError("CORS_ORIGINS cannot contain '*' when RUNTIME_MODE=hosted")
 
+    _configure_logfire(cfg)
     app = FastAPI(
         title="solace-ai API",
         version="0.1.0",
@@ -72,6 +100,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/openapi.json" if not is_hosted else None,
         lifespan=lifespan,
     )
+    logfire.instrument_fastapi(app, excluded_urls=r"/api/health$")
     app.state.settings = cfg
     app.state.run_registry = RunRegistry()
     app.state.approval_registry = ApprovalRegistry()

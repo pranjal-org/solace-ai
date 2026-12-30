@@ -77,7 +77,7 @@ async def test_tool_calls_batch_loader_and_set_null_on_server_delete(
         env={},
     )
     thread = Thread(title="Tool thread")
-    msg = Message(role="assistant", content="")
+    msg = Message(role="assistant", blocks=[])
     thread.messages.append(msg)
     db_session.add(thread)
     await db_session.flush()

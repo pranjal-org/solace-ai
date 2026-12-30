@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -69,8 +69,7 @@ class MessageResponse(BaseModel):
     id: uuid.UUID
     thread_id: uuid.UUID
     role: Literal["user", "assistant"]
-    content: str
-    thinking: str | None = None
+    blocks: list[dict[str, Any]] = Field(default_factory=list)
     status: MessageStatus = "complete"
     model: str | None = None
     input_tokens: int | None = None

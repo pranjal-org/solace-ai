@@ -284,6 +284,18 @@ async def stream_thread_message(
             detail="Thread not found",
         )
 
+    title_provider: LLMProvider | None = None
+    if isinstance(provider, OpenAICompatibleProvider):
+        if cfg.gemini_api_key:
+            title_provider = OpenAICompatibleProvider(
+                api_key=cfg.gemini_api_key,
+                model=cfg.gemini_model,
+                base_url=GEMINI_OPENAI_BASE_URL,
+                provider_name="gemini",
+            )
+        else:
+            title_provider = provider
+
     async def _sse_stream() -> AsyncGenerator[str, None]:
         async for item in stream_chat_turn(
             thread_id=thread_id,
@@ -305,6 +317,8 @@ async def stream_thread_message(
             auto_approve_tool_names=(
                 DEEP_RESEARCH_TOOLS if is_deep_research else frozenset()
             ),
+            title_provider=title_provider,
+            title_source_text=request.content,
         ):
             yield format_sse_event(item.event, item.data)
 

@@ -48,8 +48,8 @@ async def test_list_thread_messages_endpoint(
     db_session: AsyncSession,
 ) -> None:
     thread = Thread(title="With messages")
-    thread.messages.append(Message(role="user", content="Ping"))
-    thread.messages.append(Message(role="assistant", content="Pong"))
+    thread.messages.append(Message(role="user", blocks=[{"type": "text", "text": "Ping"}]))
+    thread.messages.append(Message(role="assistant", blocks=[{"type": "text", "text": "Pong"}]))
     db_session.add(thread)
     await db_session.commit()
 
@@ -57,7 +57,10 @@ async def test_list_thread_messages_endpoint(
     assert res.status_code == 200
     body = res.json()
     assert body["total"] == 2
-    assert [m["content"] for m in body["items"]] == ["Ping", "Pong"]
+    assert [m["blocks"] for m in body["items"]] == [
+        [{"type": "text", "text": "Ping"}],
+        [{"type": "text", "text": "Pong"}],
+    ]
 
     del_res = await async_client.delete(f"/api/threads/{thread.id}")
     assert del_res.status_code == 204

@@ -1,9 +1,11 @@
 import { AlertTriangle, Check, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type {
-  Message,
-  PendingPlanApproval,
-  ToolApprovalDecision,
+import {
+  type Message,
+  type PendingPlanApproval,
+  type ToolApprovalDecision,
+  type ToolCall,
+  getMessageText,
 } from "../lib/api";
 import { MarkdownContent } from "./MarkdownContent";
 import { ResearchPlanApprovalCard } from "./ResearchPlanApprovalCard";
@@ -12,7 +14,8 @@ import { ToolApprovalCard } from "./ToolApprovalCard";
 import { ToolCallCard } from "./ToolCallCard";
 
 const COPY_FEEDBACK_MS = 1600;
-const LIMIT_NOTICE_RE = /^\s*\[Stopped after reaching maximum tool call iterations\s*\((\d+)\)\.?\]\s*$/;
+const LIMIT_NOTICE_RE =
+  /^\s*\[Stopped after reaching maximum tool call iterations\s*\((\d+)\)\.?\]\s*$/;
 
 interface MessageBubbleProps {
   message: Message;
@@ -51,10 +54,15 @@ function AssistantAvatar() {
   );
 }
 
+type RenderGroup =
+  | { kind: "thinking"; key: string; text: string; isLast: boolean }
+  | { kind: "text"; key: string; text: string; isLast: boolean }
+  | { kind: "tool_calls"; key: string; calls: ToolCall[] };
+
 /**
  * Renders user prompts as crisp iMessage-inspired blue gradient pills and
- * assistant responses with a subtle brand anchor, timeline tool rail,
- * styled limit notices, and hover-reveal Copy action.
+ * assistant responses as an interleaved chronological timeline of thinking
+ * blocks, grouped tool calls, and Markdown text.
  */
 export function MessageBubble({
   message,
@@ -78,36 +86,55 @@ export function MessageBubble({
     };
   }, []);
 
-  const isUser = message.role === "user";
+  const plainText = getMessageText(message.blocks);
 
-  if (isUser) {
+  if (message.role === "user") {
     return (
       <article className="animate-fade-in-up flex flex-col items-end">
         <div className="user-bubble-gradient max-w-[78%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-[14.5px] leading-[1.55] text-white whitespace-pre-wrap break-words">
-          {message.content}
+          {plainText}
         </div>
       </article>
     );
   }
 
-  const toolCalls = message.tool_calls ?? [];
-  const hasToolCalls = toolCalls.length > 0;
-  const hasThinking = Boolean(message.thinking);
-  const hasContent = message.content.length > 0;
-  const limitMatch = LIMIT_NOTICE_RE.exec(message.content);
-  const showWaitingIndicator =
-    isStreaming &&
-    !hasThinking &&
-    !hasToolCalls &&
-    !hasContent &&
-    !pendingPlanApproval;
+  const toolCallsById = new Map(
+    (message.tool_calls ?? []).map((tc) => [tc.id, tc]),
+  );
+
+  // Build ordered render groups, combining adjacent tool_call blocks on one rail.
+  const groups: RenderGroup[] = [];
+  message.blocks.forEach((block, index) => {
+    const isLast = index === message.blocks.length - 1;
+    if (block.type === "thinking") {
+      groups.push({ kind: "thinking", key: `th-${index}`, text: block.text, isLast });
+    } else if (block.type === "text") {
+      groups.push({ kind: "text", key: `tx-${index}`, text: block.text, isLast });
+    } else if (block.type === "tool_call") {
+      const toolCall = toolCallsById.get(block.tool_call_id);
+      if (!toolCall) {
+        return;
+      }
+      const prev = groups[groups.length - 1];
+      if (prev && prev.kind === "tool_calls") {
+        prev.calls.push(toolCall);
+      } else {
+        groups.push({ kind: "tool_calls", key: `tc-${index}`, calls: [toolCall] });
+      }
+    }
+  });
+
+  const hasBlocks = groups.length > 0;
+  const hasContent = plainText.length > 0;
+  const limitMatch = LIMIT_NOTICE_RE.exec(plainText);
+  const showWaitingIndicator = isStreaming && !hasBlocks && !pendingPlanApproval;
 
   const handleCopy = async () => {
-    if (!message.content) {
+    if (!plainText) {
       return;
     }
     try {
-      await navigator.clipboard.writeText(message.content);
+      await navigator.clipboard.writeText(plainText);
       setCopied(true);
       if (resetTimerRef.current !== null) {
         window.clearTimeout(resetTimerRef.current);
@@ -140,13 +167,85 @@ export function MessageBubble({
         </div>
 
         <div className="text-[14.5px] leading-[1.65] text-[#17181C]">
-          {hasThinking && (
-            <ThinkingBlock
-              thinking={message.thinking ?? ""}
-              isStreaming={isStreaming}
-              hasContent={hasContent}
-            />
-          )}
+          {groups.map((group) => {
+            if (group.kind === "thinking") {
+              const label = group.text.trimStart().startsWith("### Approved research plan")
+                ? "Approved research plan"
+                : "Thought process";
+              return (
+                <ThinkingBlock
+                  key={group.key}
+                  thinking={group.text}
+                  isActive={isStreaming && group.isLast && !pendingPlanApproval}
+                  label={label}
+                />
+              );
+            }
+
+            if (group.kind === "tool_calls") {
+              return (
+                <div key={group.key} className="relative mb-3 space-y-2">
+                  {group.calls.length > 1 && (
+                    <div
+                      aria-hidden="true"
+                      className="absolute bottom-4 left-[18px] top-4 w-px bg-black/[0.08]"
+                    />
+                  )}
+                  {group.calls.map((toolCall) => {
+                    const approvalId = pendingApprovalsByToolCallId[toolCall.id];
+                    if (toolCall.status === "pending_approval" && approvalId) {
+                      return (
+                        <div key={toolCall.id} className="relative z-10">
+                          <ToolApprovalCard
+                            toolCall={toolCall}
+                            approvalId={approvalId}
+                            submitting={submittingApprovalId === approvalId}
+                            onDecide={onApproveToolCall}
+                          />
+                        </div>
+                      );
+                    }
+                    return (
+                      <div key={toolCall.id} className="relative z-10">
+                        <ToolCallCard toolCall={toolCall} />
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            }
+
+            const blockLimitMatch = LIMIT_NOTICE_RE.exec(group.text);
+            if (blockLimitMatch) {
+              return (
+                <div
+                  key={group.key}
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#FFF4E3] px-3 py-2 text-[12.5px] font-medium text-[#945200] ring-1 ring-[#FF9500]/25"
+                >
+                  <AlertTriangle
+                    className="h-3.5 w-3.5 shrink-0 text-[#FF9500]"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Stopped after reaching the maximum tool call limit (
+                    {blockLimitMatch[1]} iterations).
+                  </span>
+                </div>
+              );
+            }
+
+            return (
+              <div key={group.key} className="mb-3 last:mb-0">
+                <MarkdownContent content={group.text} />
+                {isStreaming && group.isLast && (
+                  <span
+                    aria-hidden="true"
+                    className="ml-0.5 inline-block h-[15px] w-[2px] translate-y-[2px] animate-pulse rounded-full bg-[#007AFF]"
+                  />
+                )}
+              </div>
+            );
+          })}
 
           {pendingPlanApproval && (
             <ResearchPlanApprovalCard
@@ -159,74 +258,23 @@ export function MessageBubble({
             />
           )}
 
-          {hasToolCalls && (
-            <div className="relative mb-3 space-y-2">
-              {toolCalls.length > 1 && (
-                <div
-                  aria-hidden="true"
-                  className="absolute bottom-4 left-[18px] top-4 w-px bg-black/[0.08]"
-                />
-              )}
-              {toolCalls.map((toolCall) => {
-                const approvalId = pendingApprovalsByToolCallId[toolCall.id];
-                if (toolCall.status === "pending_approval" && approvalId) {
-                  return (
-                    <div key={toolCall.id} className="relative z-10">
-                      <ToolApprovalCard
-                        toolCall={toolCall}
-                        approvalId={approvalId}
-                        submitting={submittingApprovalId === approvalId}
-                        onDecide={onApproveToolCall}
-                      />
-                    </div>
-                  );
-                }
-                return (
-                  <div key={toolCall.id} className="relative z-10">
-                    <ToolCallCard toolCall={toolCall} />
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {showWaitingIndicator ? (
+          {showWaitingIndicator && (
             <div className="flex items-center gap-1.5 py-2">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#007AFF]/70" />
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#5E5CE6]/70 [animation-delay:160ms]" />
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#007AFF]/70 [animation-delay:320ms]" />
             </div>
-          ) : limitMatch ? (
-            <div className="inline-flex items-center gap-2 rounded-xl bg-[#FFF4E3] px-3 py-2 text-[12.5px] font-medium text-[#945200] ring-1 ring-[#FF9500]/25">
-              <AlertTriangle
-                className="h-3.5 w-3.5 shrink-0 text-[#FF9500]"
-                aria-hidden="true"
-              />
-              <span>
-                Stopped after reaching the maximum tool call limit (
-                {limitMatch[1]} iterations).
-              </span>
-            </div>
-          ) : hasContent ? (
-            <div>
-              <MarkdownContent content={message.content} />
-              {isStreaming && (
-                <span
-                  aria-hidden="true"
-                  className="ml-0.5 inline-block h-[15px] w-[2px] translate-y-[2px] animate-pulse rounded-full bg-[#007AFF]"
-                />
-              )}
-            </div>
-          ) : (
-            !isStreaming &&
-            !hasToolCalls &&
+          )}
+
+          {!isStreaming &&
+            !hasBlocks &&
+            !pendingPlanApproval &&
             message.status !== "cancelled" &&
             message.status !== "error" && (
               <span className="text-[14px] italic text-[#848B9C]">
                 (empty message)
               </span>
-            )
-          )}
+            )}
         </div>
 
         {!isStreaming && (

@@ -99,8 +99,10 @@ async def test_stream_chat_turn_persists_content_thinking_and_usage(
     messages = await threads_repo.list_thread_messages(db_session, thread.id)
     assert messages is not None
     assistant = messages.items[1]
-    assert assistant.content == "Answer"
-    assert assistant.thinking == "Step 1"
+    assert assistant.blocks == [
+        {"type": "thinking", "text": "Step 1"},
+        {"type": "text", "text": "Answer"},
+    ]
     assert assistant.status == "complete"
     assert assistant.input_tokens == 10
 

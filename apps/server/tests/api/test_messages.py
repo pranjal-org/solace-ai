@@ -161,8 +161,10 @@ async def test_stream_message_happy_path_persists_thinking_usage_and_title(
         assert messages["total"] == 2
         assistant = messages["items"][1]
         assert assistant["role"] == "assistant"
-        assert assistant["content"] == "Hello from Solace"
-        assert assistant["thinking"] == "Drafting reply"
+        assert assistant["blocks"] == [
+            {"type": "thinking", "text": "Drafting reply"},
+            {"type": "text", "text": "Hello from Solace"},
+        ]
         assert assistant["status"] == "complete"
         assert assistant["model"] == "gemini-3.1-flash-lite"
 
@@ -295,7 +297,7 @@ async def test_stream_message_mid_stream_cancel_preserves_partial_text(
         messages = (await client.get(f"/api/threads/{thread_id}/messages")).json()
         assistant = messages["items"][1]
         assert assistant["status"] == "cancelled"
-        assert assistant["content"] == "Part 1 "
+        assert assistant["blocks"] == [{"type": "text", "text": "Part 1 "}]
         assert assistant["estimated_cost_usd"] is None
 
         usage = (await client.get(f"/api/threads/{thread_id}/usage")).json()
@@ -331,7 +333,7 @@ async def test_stream_message_hosted_error_is_sanitized(
         messages = (await client.get(f"/api/threads/{thread_id}/messages")).json()
         assistant = messages["items"][1]
         assert assistant["status"] == "error"
-        assert assistant["content"] == "Partial"
+        assert assistant["blocks"] == [{"type": "text", "text": "Partial"}]
 
 
 class _ScriptedToolProvider(LLMProvider):
@@ -468,7 +470,11 @@ async def test_tool_loop_allow_once_executes_real_mcp_and_sums_usage(
             # GET messages batch-loads persisted tool_calls.
             messages = (await client.get(f"/api/threads/{thread_id}/messages")).json()
             assistant = messages["items"][1]
-            assert assistant["content"] == "Echo returned ok:ping"
+            assert assistant["blocks"][-1] == {
+                "type": "text",
+                "text": "Echo returned ok:ping",
+            }
+            assert any(b["type"] == "tool_call" for b in assistant["blocks"])
             assert len(assistant["tool_calls"]) == 1
             assert assistant["tool_calls"][0]["tool_name"] == "echo"
             assert assistant["tool_calls"][0]["status"] == "complete"
@@ -685,7 +691,7 @@ async def test_tool_loop_stops_at_max_iterations(
 
             messages = (await client.get(f"/api/threads/{thread_id}/messages")).json()
             assistant = messages["items"][1]
-            assert "maximum tool call iterations (4)" in assistant["content"]
+            assert "maximum tool call iterations (4)" in assistant["blocks"][-1]["text"]
             assert len(assistant["tool_calls"]) == 4
     finally:
         await app.state.mcp_manager.close_all()

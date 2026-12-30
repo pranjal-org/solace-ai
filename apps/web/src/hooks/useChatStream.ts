@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type ChatMode,
   type Message,
+  type MessageBlock,
   type PendingPlanApproval,
   type Thread,
   type ToolApprovalDecision,
@@ -90,6 +91,36 @@ function upsertToolCall(
   const updated = [...list];
   updated[index] = { ...list[index], ...next };
   return updated;
+}
+
+function appendTextBlock(
+  blocks: MessageBlock[],
+  kind: "thinking" | "text",
+  delta: string,
+): MessageBlock[] {
+  if (!delta) {
+    return blocks;
+  }
+  const last = blocks[blocks.length - 1];
+  if (last && last.type === kind) {
+    return [...blocks.slice(0, -1), { ...last, text: last.text + delta }];
+  }
+  return [...blocks, { type: kind, text: delta }];
+}
+
+function appendToolCallBlock(
+  blocks: MessageBlock[],
+  toolCallId: string,
+): MessageBlock[] {
+  if (
+    blocks.some(
+      (block) =>
+        block.type === "tool_call" && block.tool_call_id === toolCallId,
+    )
+  ) {
+    return blocks;
+  }
+  return [...blocks, { type: "tool_call", tool_call_id: toolCallId }];
 }
 
 /**
@@ -310,8 +341,7 @@ export function useChatStream({
         id: userMsgId,
         thread_id: targetThreadId,
         role: "user",
-        content,
-        thinking: null,
+        blocks: [{ type: "text", text: content }],
         status: "complete",
         model: null,
         input_tokens: null,
@@ -326,8 +356,7 @@ export function useChatStream({
         id: assistantMsgId,
         thread_id: targetThreadId,
         role: "assistant",
-        content: "",
-        thinking: null,
+        blocks: [],
         status: "streaming",
         model: null,
         input_tokens: null,
@@ -391,7 +420,11 @@ export function useChatStream({
                 const targetId = assistantMsgId;
                 updateMessage(targetId, (msg) => ({
                   ...msg,
-                  thinking: (msg.thinking ?? "") + event.data.delta,
+                  blocks: appendTextBlock(
+                    msg.blocks,
+                    "thinking",
+                    event.data.delta,
+                  ),
                 }));
                 break;
               }
@@ -399,7 +432,7 @@ export function useChatStream({
                 const targetId = assistantMsgId;
                 updateMessage(targetId, (msg) => ({
                   ...msg,
-                  content: msg.content + event.data.delta,
+                  blocks: appendTextBlock(msg.blocks, "text", event.data.delta),
                 }));
                 break;
               }
@@ -420,6 +453,7 @@ export function useChatStream({
                 };
                 updateMessage(data.message_id, (msg) => ({
                   ...msg,
+                  blocks: appendToolCallBlock(msg.blocks, data.tool_call_id),
                   tool_calls: upsertToolCall(msg.tool_calls, toolCall),
                 }));
                 setPendingApprovalsByToolCallId((prev) => ({
@@ -445,6 +479,7 @@ export function useChatStream({
                 };
                 updateMessage(data.message_id, (msg) => ({
                   ...msg,
+                  blocks: appendToolCallBlock(msg.blocks, data.tool_call_id),
                   tool_calls: upsertToolCall(msg.tool_calls, toolCall),
                 }));
                 setPendingApprovalsByToolCallId((prev) => {

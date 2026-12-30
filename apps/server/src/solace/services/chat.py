@@ -57,12 +57,72 @@ def _truncate_tool_result(text: str, max_chars: int) -> str:
     return f"{text[:max_chars]}\n\n[truncated — {omitted} chars omitted]"
 
 
+def _append_block_text(
+    blocks: list[dict[str, Any]],
+    kind: str,
+    delta: str,
+) -> None:
+    """Append streamed text or thinking delta into the ordered ``blocks`` list."""
+    if not delta:
+        return
+    if blocks and blocks[-1].get("type") == kind:
+        blocks[-1]["text"] += delta
+    else:
+        blocks.append({"type": kind, "text": delta})
+
+
+def _append_tool_block(
+    blocks: list[dict[str, Any]],
+    tool_call_id: str,
+) -> None:
+    """Append a ``tool_call`` reference block once (deduped across approval/start)."""
+    if any(
+        b.get("type") == "tool_call" and b.get("tool_call_id") == tool_call_id
+        for b in blocks
+    ):
+        return
+    blocks.append({"type": "tool_call", "tool_call_id": tool_call_id})
+
+
+async def _generate_llm_title(
+    provider: LLMProvider,
+    user_message: str,
+) -> str:
+    """Ask the LLM for a concise 3–6 word thread title, falling back to truncation."""
+    prompt = (
+        "Generate a concise 3 to 6 word title (maximum 50 characters, no quotes, "
+        "no trailing period, plain text only) summarizing this user message:\n\n"
+        f"{user_message[:500]}"
+    )
+    parts: list[str] = []
+    local_cancel = asyncio.Event()
+    try:
+        async def _collect() -> None:
+            async for event in provider.stream_chat(
+                [ChatTurn(role="user", content=prompt)],
+                local_cancel,
+                tools=None,
+            ):
+                if isinstance(event, TextDeltaEvent):
+                    parts.append(event.text)
+
+        await asyncio.wait_for(_collect(), timeout=15.0)
+    except Exception:
+        return threads_repo.generate_auto_title(user_message)
+    finally:
+        local_cancel.set()
+
+    candidate = "".join(parts).strip()
+    if not candidate:
+        return threads_repo.generate_auto_title(user_message)
+    return threads_repo.generate_auto_title(candidate)
+
+
 async def _persist_final_message(
     session_factory: async_sessionmaker[AsyncSession],
     message_id: uuid.UUID,
     *,
-    content: str,
-    thinking: str | None,
+    blocks: list[dict[str, Any]],
     final_status: MessageStatus,
     usage: UsageStats | None,
     estimated_cost: float | None,
@@ -72,8 +132,7 @@ async def _persist_final_message(
         await threads_repo.finalize_assistant_message(
             finalize_session,
             message_id,
-            content=content,
-            thinking=thinking,
+            blocks=blocks,
             status=final_status,
             input_tokens=usage.input_tokens if usage is not None else None,
             output_tokens=usage.output_tokens if usage is not None else None,
@@ -117,6 +176,8 @@ async def stream_chat_turn(
     mode: str = "chat",
     allowed_tool_names: frozenset[str] | None = None,
     auto_approve_tool_names: frozenset[str] = frozenset(),
+    title_provider: LLMProvider | None = None,
+    title_source_text: str | None = None,
 ) -> AsyncGenerator[ChatStreamItem, None]:
     """Orchestrate a streaming assistant turn with optional MCP tool calling.
 
@@ -129,8 +190,8 @@ async def stream_chat_turn(
     run_id = uuid.uuid4()
     cancel_event = run_registry.register(run_id)
 
-    text_parts: list[str] = []
-    thinking_parts: list[str] = []
+    blocks: list[dict[str, Any]] = []
+    has_thinking = False
     total_input_tokens = 0
     total_output_tokens = 0
     total_thinking_tokens = 0
@@ -149,6 +210,8 @@ async def stream_chat_turn(
     tool_errors_count = 0
     pages_read_count = 0
     max_rounds = max(1, max_tool_iterations)
+    title_task: asyncio.Task[str] | None = None
+    emitted_title: str | None = None
 
     # Snapshot active MCP tool definitions once for the turn.
     active_tools_info = (
@@ -181,7 +244,7 @@ async def stream_chat_turn(
         max_tool_iterations=max_tool_iterations,
     ) as turn_span:
         try:
-            # 1. Emit initial metadata and optional auto-title immediately.
+            # 1. Emit initial metadata immediately and start LLM auto-title in parallel.
             yield ChatStreamItem(
                 event="meta",
                 data={
@@ -192,14 +255,29 @@ async def stream_chat_turn(
                     "model": provider.model,
                 },
             )
-            if prepared.auto_title is not None:
-                yield ChatStreamItem(
-                    event="title",
-                    data={
-                        "thread_id": str(thread_id),
-                        "title": prepared.auto_title,
-                    },
+            if prepared.should_auto_title:
+                source_text = (
+                    title_source_text
+                    if title_source_text is not None
+                    else (prepared.history[-1].content if prepared.history else "")
                 )
+                if title_provider is not None:
+                    title_task = asyncio.create_task(
+                        _generate_llm_title(title_provider, source_text)
+                    )
+                else:
+                    async with session_factory() as title_session:
+                        emitted_title = await threads_repo.update_auto_title(
+                            title_session,
+                            thread_id,
+                            threads_repo.generate_auto_title(source_text),
+                        )
+                    if emitted_title is not None:
+                        yield ChatStreamItem(
+                            event="title",
+                            data={"thread_id": str(thread_id), "title": emitted_title},
+                        )
+                        emitted_title = None
 
             # 1b. Deep Research: draft an LLM-generated plan and wait for approval.
             skip_tool_loop = False
@@ -225,7 +303,8 @@ async def stream_chat_turn(
                     if isinstance(event, ThinkingDeltaEvent):
                         if ttft_ms is None:
                             ttft_ms = int((time.monotonic() - turn_start_mono) * 1000)
-                        thinking_parts.append(event.text)
+                        has_thinking = True
+                        _append_block_text(blocks, "thinking", event.text)
                         yield ChatStreamItem(
                             event="thinking_delta", data={"delta": event.text}
                         )
@@ -247,7 +326,7 @@ async def stream_chat_turn(
                 plan_text = "".join(plan_parts).strip()
                 if cancel_event.is_set() or not plan_text:
                     if plan_text:
-                        text_parts.append(plan_text)
+                        _append_block_text(blocks, "text", plan_text)
                     final_status = "cancelled"
                     stop_reason = "cancelled"
                     skip_tool_loop = True
@@ -290,14 +369,15 @@ async def stream_chat_turn(
                     )
 
                     if plan_decision != "allow_once" or cancel_event.is_set():
-                        text_parts.append(plan_text)
+                        _append_block_text(blocks, "text", plan_text)
                         final_status = "cancelled"
                         stop_reason = "cancelled"
                         skip_tool_loop = True
                     else:
-                        prefix = "\n\n---\n\n" if thinking_parts else ""
-                        saved_plan = f"{prefix}### Approved research plan\n\n{plan_text}\n\n---\n\n"
-                        thinking_parts.append(saved_plan)
+                        prefix = "\n\n---\n\n" if has_thinking else ""
+                        saved_plan = f"{prefix}### Approved research plan\n\n{plan_text}"
+                        has_thinking = True
+                        _append_block_text(blocks, "thinking", saved_plan)
                         yield ChatStreamItem(
                             event="thinking_delta",
                             data={"delta": saved_plan},
@@ -340,14 +420,15 @@ async def stream_chat_turn(
                     if isinstance(event, ThinkingDeltaEvent):
                         if ttft_ms is None:
                             ttft_ms = int((time.monotonic() - turn_start_mono) * 1000)
-                        thinking_parts.append(event.text)
+                        has_thinking = True
+                        _append_block_text(blocks, "thinking", event.text)
                         yield ChatStreamItem(
                             event="thinking_delta", data={"delta": event.text}
                         )
                     elif isinstance(event, TextDeltaEvent):
                         if ttft_ms is None:
                             ttft_ms = int((time.monotonic() - turn_start_mono) * 1000)
-                        text_parts.append(event.text)
+                        _append_block_text(blocks, "text", event.text)
                         iteration_text_parts.append(event.text)
                         yield ChatStreamItem(
                             event="text_delta", data={"delta": event.text}
@@ -403,6 +484,7 @@ async def stream_chat_turn(
                                 status="error",
                                 error_detail=missing_msg,
                             )
+                        _append_tool_block(blocks, str(tc_row.id))
                         yield ChatStreamItem(
                             event="tool_call_completed",
                             data={
@@ -459,6 +541,7 @@ async def stream_chat_turn(
                                 server_name=info.server_name,
                                 tool_name=info.name,
                             )
+                            _append_tool_block(blocks, str(tc_row.id))
                             yield ChatStreamItem(
                                 event="tool_approval_required",
                                 data={
@@ -542,6 +625,7 @@ async def stream_chat_turn(
                             tc_row.id,
                             status="running",
                         )
+                    _append_tool_block(blocks, str(tc_row.id))
                     yield ChatStreamItem(
                         event="tool_call_started",
                         data={
@@ -718,12 +802,13 @@ async def stream_chat_turn(
                             tools=None,
                         ):
                             if isinstance(event, ThinkingDeltaEvent):
-                                thinking_parts.append(event.text)
+                                has_thinking = True
+                                _append_block_text(blocks, "thinking", event.text)
                                 yield ChatStreamItem(
                                     event="thinking_delta", data={"delta": event.text}
                                 )
                             elif isinstance(event, TextDeltaEvent):
-                                text_parts.append(event.text)
+                                _append_block_text(blocks, "text", event.text)
                                 yield ChatStreamItem(
                                     event="text_delta", data={"delta": event.text}
                                 )
@@ -742,7 +827,7 @@ async def stream_chat_turn(
                         f"\n\n[Stopped after reaching maximum tool call iterations "
                         f"({max_tool_iterations}).]"
                     )
-                    text_parts.append(cap_note)
+                    _append_block_text(blocks, "text", cap_note)
                     yield ChatStreamItem(event="text_delta", data={"delta": cap_note})
                     break
 
@@ -811,15 +896,25 @@ async def stream_chat_turn(
             if error_detail is not None:
                 turn_span.set_attribute("error_detail", error_detail)
 
-            content = "".join(text_parts)
-            thinking = "".join(thinking_parts) or None
-            # Shield DB finalization so abrupt client disconnects still save partial text.
+            if title_task is not None:
+                try:
+                    generated_title = await asyncio.shield(title_task)
+                except asyncio.CancelledError:
+                    generated_title = None
+                if generated_title:
+                    async with session_factory() as title_session:
+                        emitted_title = await threads_repo.update_auto_title(
+                            title_session,
+                            thread_id,
+                            generated_title,
+                        )
+
+            # Shield DB finalization so abrupt client disconnects still save partial blocks.
             await asyncio.shield(
                 _persist_final_message(
                     session_factory,
                     prepared.assistant_message_id,
-                    content=content,
-                    thinking=thinking,
+                    blocks=blocks,
                     final_status=final_status,
                     usage=usage,
                     estimated_cost=estimated_cost,
@@ -827,8 +922,13 @@ async def stream_chat_turn(
             )
             finalized = True
 
-    # 3. Emit terminal usage and completion/error events after persistence succeeds.
+    # 3. Emit terminal title, usage, and completion/error events after persistence succeeds.
     if finalized:
+        if emitted_title is not None:
+            yield ChatStreamItem(
+                event="title",
+                data={"thread_id": str(thread_id), "title": emitted_title},
+            )
         if saw_usage and final_status != "error":
             total_tokens = (
                 total_input_tokens + total_output_tokens + total_thinking_tokens

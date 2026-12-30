@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import (
     JSON,
@@ -107,8 +107,12 @@ class Message(Base):
         index=True,
     )
     role: Mapped[str] = mapped_column(String(16), nullable=False)
-    content: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    thinking: Mapped[str | None] = mapped_column(Text, nullable=True)
+    blocks: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+        server_default="[]",
+    )
     status: Mapped[str] = mapped_column(
         String(16),
         nullable=False,

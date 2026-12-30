@@ -203,11 +203,17 @@ async def test_deep_research_plan_approved_runs_loop_and_sums_tokens(
 
     messages = await threads_repo.list_thread_messages(db_session, thread.id)
     assert messages is not None
-    assert messages.items[0].content == prompt
-    assert messages.items[1].content == "## Summary\nComparison report [1]."
-    assert messages.items[1].thinking is not None
-    assert "Approved research plan" in messages.items[1].thinking
-    assert "Search FastAPI vs Litestar" in messages.items[1].thinking
+    assert messages.items[0].blocks == [{"type": "text", "text": prompt}]
+    assistant_blocks = messages.items[1].blocks
+    assert [b["type"] for b in assistant_blocks] == [
+        "thinking",
+        "tool_call",
+        "tool_call",
+        "text",
+    ]
+    assert "Approved research plan" in assistant_blocks[0]["text"]
+    assert "Search FastAPI vs Litestar" in assistant_blocks[0]["text"]
+    assert assistant_blocks[3]["text"] == "## Summary\nComparison report [1]."
     assert messages.items[1].input_tokens == 750
 
     spans = capfire.exporter.exported_spans_as_dict()
@@ -266,7 +272,7 @@ async def test_deep_research_plan_denied_skips_tools_and_keeps_plan(
     messages = await threads_repo.list_thread_messages(db_session, thread.id)
     assert messages is not None
     assert messages.items[1].status == "cancelled"
-    assert "Search cricket highlights" in messages.items[1].content
+    assert "Search cricket highlights" in messages.items[1].blocks[0]["text"]
 
 
 async def test_deep_research_plan_cancelled_mid_approval(
@@ -469,6 +475,51 @@ async def test_deep_research_sends_budget_notes_and_forces_final_synthesis(
 
     messages = await threads_repo.list_thread_messages(db_session, thread.id)
     assert messages is not None
-    assert messages.items[1].content == "## Summary\nFinal synthesized report."
-    assert "Stopped after reaching maximum" not in messages.items[1].content
+    assert messages.items[1].blocks[-1] == {
+        "type": "text",
+        "text": "## Summary\nFinal synthesized report.",
+    }
+    assert "Stopped after reaching maximum" not in str(messages.items[1].blocks)
+
+
+async def test_stream_chat_turn_generates_llm_title_from_raw_prompt(
+    test_engine: AsyncEngine,
+    db_session: AsyncSession,
+) -> None:
+    session_factory = async_sessionmaker(
+        bind=test_engine, class_=AsyncSession, expire_on_commit=False
+    )
+    thread = await threads_repo.create_thread(db_session)
+    prepared = await threads_repo.prepare_message_turn(
+        db_session,
+        thread.id,
+        content="Give me deep analysis on IPL 2027 auction.\n[Deep Research — Current date: 2026-12-30]",
+        model="gemini-3.1-flash-lite",
+    )
+    assert prepared is not None
+
+    main_provider = _StubProvider([[TextDeltaEvent(text="Done")]])
+    title_provider = _StubProvider([[TextDeltaEvent(text='"IPL 2027 Auction Analysis."')]])
+
+    items = [
+        item
+        async for item in stream_chat_turn(
+            thread_id=thread.id,
+            prepared=prepared,
+            provider=main_provider,
+            run_registry=RunRegistry(),
+            session_factory=session_factory,
+            title_provider=title_provider,
+            title_source_text="Give me deep analysis on IPL 2027 auction.",
+        )
+    ]
+
+    title_events = [i for i in items if i.event == "title"]
+    assert len(title_events) == 1
+    assert title_events[0].data["title"] == "IPL 2027 Auction Analysis"
+    assert "[Deep Research" not in title_provider.seen_histories[0][0].content
+
+    updated = await threads_repo.get_thread(db_session, thread.id)
+    assert updated is not None
+    assert updated.title == "IPL 2027 Auction Analysis"
 

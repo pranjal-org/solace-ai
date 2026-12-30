@@ -169,13 +169,29 @@ export interface ToolApprovalDecisionResponse {
   decision: ToolApprovalDecision;
 }
 
+/** Ordered content segment stored inside a message's `blocks` array. */
+export type MessageBlock =
+  | { type: "thinking"; text: string }
+  | { type: "text"; text: string }
+  | { type: "tool_call"; tool_call_id: string };
+
+/** Concatenate all plain `text` blocks of a message. */
+export function getMessageText(blocks: MessageBlock[] | undefined): string {
+  if (!blocks) {
+    return "";
+  }
+  return blocks
+    .filter((block): block is { type: "text"; text: string } => block.type === "text")
+    .map((block) => block.text)
+    .join("");
+}
+
 /** Serialized representation of a single user or assistant message. */
 export interface Message {
   id: string;
   thread_id: string;
   role: "user" | "assistant";
-  content: string;
-  thinking: string | null;
+  blocks: MessageBlock[];
   status: MessageStatus;
   model: string | null;
   input_tokens: number | null;

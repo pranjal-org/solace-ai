@@ -59,22 +59,28 @@ async def test_list_threads_ordering_and_pagination(
     assert [t.title for t in page2.items] == ["Oldest"]
 
 
-async def test_search_matches_titles_and_messages_with_escaped_wildcards(
+async def test_search_matches_titles_only_with_escaped_wildcards(
     db_session: AsyncSession,
 ) -> None:
     t_title = Thread(title="FastAPI Architecture")
+    t_wildcard = Thread(title="Coverage 100%_target")
     t_msg = Thread(title="General")
-    t_msg.messages.append(Message(role="user", content="How do I tune 100%_coverage?"))
-    t_other = Thread(title="Cooking")
-    t_other.messages.append(Message(role="user", content="100X coverage"))
-    db_session.add_all([t_title, t_msg, t_other])
+    t_msg.messages.append(
+        Message(role="user", blocks=[{"type": "text", "text": "Secret body keyword"}])
+    )
+    t_other = Thread(title="Coverage 100Xtarget")
+    db_session.add_all([t_title, t_wildcard, t_msg, t_other])
     await db_session.commit()
 
     by_title = await threads_repo.list_threads(db_session, query="fastapi")
     assert [t.title for t in by_title.items] == ["FastAPI Architecture"]
 
     by_wildcard = await threads_repo.list_threads(db_session, query="100%_")
-    assert [t.title for t in by_wildcard.items] == ["General"]
+    assert [t.title for t in by_wildcard.items] == ["Coverage 100%_target"]
+
+    # Search does NOT match message body text.
+    by_body = await threads_repo.list_threads(db_session, query="Secret body keyword")
+    assert by_body.items == []
 
 
 async def test_list_thread_messages_ordering_and_missing_thread(
@@ -86,15 +92,15 @@ async def test_list_thread_messages_ordering_and_missing_thread(
     thread = Thread(title="Ordered chat")
     thread.messages.extend(
         [
-            Message(role="user", content="First", created_at=base),
+            Message(role="user", blocks=[{"type": "text", "text": "First"}], created_at=base),
             Message(
                 role="assistant",
-                content="Second",
+                blocks=[{"type": "text", "text": "Second"}],
                 created_at=base + timedelta(seconds=1),
             ),
             Message(
                 role="user",
-                content="Third",
+                blocks=[{"type": "text", "text": "Third"}],
                 created_at=base + timedelta(seconds=2),
             ),
         ]
@@ -111,7 +117,10 @@ async def test_list_thread_messages_ordering_and_missing_thread(
     )
     assert page is not None
     assert page.total == 3
-    assert [m.content for m in page.items] == ["First", "Second"]
+    assert [threads_repo.extract_text(m.blocks) for m in page.items] == [
+        "First",
+        "Second",
+    ]
 
 
 def test_generate_auto_title_cleans_and_truncates() -> None:
@@ -146,7 +155,7 @@ async def test_prepare_finalize_turn_auto_title_and_history_filtering(
         "gemini-3.1-flash-lite",
     )
     assert turn1 is not None
-    assert turn1.auto_title == "Explain FastAPI SSE streaming"
+    assert turn1.should_auto_title is True
     assert [(t.role, t.content) for t in turn1.history] == [
         ("user", "Explain FastAPI SSE streaming")
     ]
@@ -155,13 +164,13 @@ async def test_prepare_finalize_turn_auto_title_and_history_filtering(
     await threads_repo.finalize_assistant_message(
         db_session,
         turn1.assistant_message_id,
-        content="",
-        thinking=None,
+        blocks=[],
         status="error",
     )
 
-    # Manually rename thread, then verify a second user turn never overwrites title.
+    # Manually rename thread, then verify update_auto_title and turn2 respect it.
     await threads_repo.modify_thread(db_session, thread.id, "Custom title")
+    assert await threads_repo.update_auto_title(db_session, thread.id, "Ignored") is None
     turn2 = await threads_repo.prepare_message_turn(
         db_session,
         thread.id,
@@ -169,7 +178,7 @@ async def test_prepare_finalize_turn_auto_title_and_history_filtering(
         "gemini-3.1-flash-lite",
     )
     assert turn2 is not None
-    assert turn2.auto_title is None
+    assert turn2.should_auto_title is False
     assert [(t.role, t.content) for t in turn2.history] == [
         ("user", "Explain FastAPI SSE streaming"),
         ("user", "Try again please"),
@@ -178,8 +187,10 @@ async def test_prepare_finalize_turn_auto_title_and_history_filtering(
     await threads_repo.finalize_assistant_message(
         db_session,
         turn2.assistant_message_id,
-        content="Sure!",
-        thinking="Thinking briefly",
+        blocks=[
+            {"type": "thinking", "text": "Thinking briefly"},
+            {"type": "text", "text": "Sure!"},
+        ],
         status="complete",
         input_tokens=20,
         output_tokens=10,

@@ -2,8 +2,9 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Any
 
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from solace.db.base import utc_now
@@ -36,7 +37,18 @@ class PreparedTurn:
     user_message_id: uuid.UUID
     assistant_message_id: uuid.UUID
     history: list[ChatTurn]
-    auto_title: str | None
+    should_auto_title: bool
+
+
+def extract_text(blocks: list[dict[str, Any]] | None) -> str:
+    """Join all ``text`` blocks in a message into a single plain string."""
+    if not blocks:
+        return ""
+    return "".join(
+        str(block.get("text", ""))
+        for block in blocks
+        if isinstance(block, dict) and block.get("type") == "text"
+    )
 
 
 def generate_auto_title(
@@ -132,18 +144,12 @@ async def list_threads(
         Paginated list of matching thread summaries ordered by
         ``updated_at DESC, id DESC``.
     """
-    # 1. Build optional search filter (matches thread title OR any message in the thread).
+    # 1. Build optional search filter (matches thread title only).
     filters = []
     if query is not None and query.strip():
         # Escape %, _, and \ so user input is treated as literal text, not SQL wildcards.
         pattern = f"%{_escape_like(query.strip())}%"
-        message_match = exists(
-            select(Message.id).where(
-                Message.thread_id == Thread.id,
-                Message.content.ilike(pattern, escape="\\"),
-            )
-        )
-        filters.append(or_(Thread.title.ilike(pattern, escape="\\"), message_match))
+        filters.append(Thread.title.ilike(pattern, escape="\\"))
 
     # 2. Count total matching threads across all pages (used for pagination metadata).
     total_stmt = select(func.count(Thread.id))
@@ -329,18 +335,13 @@ async def prepare_message_turn(
     # Skip empty error/streaming drafts so failed attempts do not pollute context.
     history: list[ChatTurn] = []
     for msg in existing_messages:
-        if msg.role == "assistant" and (
-            msg.status == "error" or not msg.content.strip()
-        ):
+        msg_text = extract_text(msg.blocks)
+        if msg.role == "assistant" and (msg.status == "error" or not msg_text.strip()):
             continue
-        history.append(ChatTurn(role=msg.role, content=msg.content))  # type: ignore[arg-type]
+        history.append(ChatTurn(role=msg.role, content=msg_text))  # type: ignore[arg-type]
 
-    # 2. Apply Option A auto-title only on the first user turn when allowed.
-    auto_title: str | None = None
-    if thread.title_is_auto and not has_prior_user_message:
-        candidate_title = generate_auto_title(content)
-        thread.title = candidate_title
-        auto_title = candidate_title
+    # 2. Record whether this turn should generate an LLM auto-title in the background.
+    should_auto_title = thread.title_is_auto and not has_prior_user_message
 
     # 3. Insert the user message and an assistant draft (status='streaming')
     #    so the SSE meta event has a stable DB message ID immediately.
@@ -350,14 +351,14 @@ async def prepare_message_turn(
     user_msg = Message(
         thread_id=thread_id,
         role="user",
-        content=content,
+        blocks=[{"type": "text", "text": content}],
         status="complete",
         created_at=now,
     )
     assistant_msg = Message(
         thread_id=thread_id,
         role="assistant",
-        content="",
+        blocks=[],
         status="streaming",
         model=model,
         created_at=now + timedelta(microseconds=1),
@@ -372,41 +373,41 @@ async def prepare_message_turn(
         user_message_id=user_msg.id,
         assistant_message_id=assistant_msg.id,
         history=history,
-        auto_title=auto_title,
+        should_auto_title=should_auto_title,
     )
+
+
+async def update_auto_title(
+    session: AsyncSession,
+    thread_id: uuid.UUID,
+    title: str,
+) -> str | None:
+    """Persist an auto-generated title only if the user hasn't renamed the thread."""
+    thread = await session.get(Thread, thread_id)
+    if thread is None or not thread.title_is_auto:
+        return None
+    thread.title = title
+    await session.commit()
+    return title
 
 
 async def finalize_assistant_message(
     session: AsyncSession,
     message_id: uuid.UUID,
     *,
-    content: str,
-    thinking: str | None,
+    blocks: list[dict[str, Any]],
     status: MessageStatus,
     input_tokens: int | None = None,
     output_tokens: int | None = None,
     thinking_tokens: int | None = None,
     estimated_cost_usd: float | None = None,
 ) -> None:
-    """Persist final streamed content, status, and usage on an assistant message.
-
-    Args:
-        session: Active async database session.
-        message_id: Identifier of the assistant draft row to update.
-        content: Accumulated assistant response text (may be partial on cancel/error).
-        thinking: Accumulated reasoning text, or ``None`` if none was emitted.
-        status: Terminal message status (``complete`` | ``cancelled`` | ``error``).
-        input_tokens: Prompt token count reported by the provider.
-        output_tokens: Visible candidate token count reported by the provider.
-        thinking_tokens: Reasoning token count reported by the provider.
-        estimated_cost_usd: Computed USD cost snapshot, or ``None`` if unavailable.
-    """
+    """Persist final ordered blocks, status, and usage on an assistant message."""
     message = await session.get(Message, message_id)
     if message is None:
         return
 
-    message.content = content
-    message.thinking = thinking
+    message.blocks = blocks
     message.status = status
     message.input_tokens = input_tokens
     message.output_tokens = output_tokens

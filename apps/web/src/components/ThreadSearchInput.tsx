@@ -29,8 +29,8 @@ export function ThreadSearchInput({
             onChange("");
           }
         }}
-        placeholder="Search chats..."
-        aria-label="Search chats"
+        placeholder="Search titles..."
+        aria-label="Search chat titles"
         className="w-full rounded-[10px] bg-white/60 py-1.5 pl-8 pr-7 text-[12.5px] text-[#17181C] placeholder:text-[#848B9C] ring-1 ring-black/[0.045] transition focus:bg-white focus:outline-none focus:ring-[3px] focus:ring-[#007AFF]/18 disabled:cursor-not-allowed disabled:opacity-50"
       />
       {value && !disabled && (

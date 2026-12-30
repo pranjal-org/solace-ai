@@ -28,8 +28,8 @@ async def test_database_connectivity(db_session: AsyncSession) -> None:
 
 async def test_delete_thread_cascades_messages(db_session: AsyncSession) -> None:
     thread = Thread(title="Cascade test")
-    thread.messages.append(Message(role="user", content="Hello"))
-    thread.messages.append(Message(role="assistant", content="Hi there"))
+    thread.messages.append(Message(role="user", blocks=[{"type": "text", "text": "Hello"}]))
+    thread.messages.append(Message(role="assistant", blocks=[{"type": "text", "text": "Hi there"}]))
     db_session.add(thread)
     await db_session.commit()
 
@@ -54,7 +54,7 @@ async def test_messages_streaming_and_usage_columns_exist(
             }
         )
     assert {
-        "thinking",
+        "blocks",
         "status",
         "model",
         "input_tokens",
@@ -62,6 +62,8 @@ async def test_messages_streaming_and_usage_columns_exist(
         "thinking_tokens",
         "estimated_cost_usd",
     }.issubset(columns)
+    assert "content" not in columns
+    assert "thinking" not in columns
 
 
 async def test_messages_status_check_constraint(db_session: AsyncSession) -> None:
@@ -110,7 +112,7 @@ async def test_mcp_and_tool_call_constraints(db_session: AsyncSession) -> None:
     await db_session.rollback()
 
     thread = Thread(title="Tool status check")
-    msg = Message(role="assistant", content="")
+    msg = Message(role="assistant", blocks=[])
     thread.messages.append(msg)
     db_session.add(thread)
     await db_session.flush()

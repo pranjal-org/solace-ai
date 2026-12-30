@@ -33,14 +33,12 @@ DEEP_RESEARCH_MAX_ITERATIONS = 6
 
 
 def _build_deep_research_prompt(query: str) -> str:
-    """Append Deep Research context and output expectations (LLM plans freely)."""
+    """Append minimal Deep Research date context (report rules sent after plan approval)."""
     today = date.today().isoformat()
     return (
         f"{query}\n\n"
         f"[Deep Research — Current date: {today}]\n"
-        "- Treat the current date above and retrieved web results as authoritative over your training cutoff.\n"
-        "- Deliver a concise Markdown report with sections: Summary, Key Findings, Caveats / Gaps, and Sources.\n"
-        "- Cite claims inline as [1] and list each source on its own bullet line under Sources as `- [N] Title — URL`. Never invent facts or URLs."
+        "Treat the current date above and retrieved web results as authoritative over your training cutoff."
     )
 
 

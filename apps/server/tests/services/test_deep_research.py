@@ -205,6 +205,9 @@ async def test_deep_research_plan_approved_runs_loop_and_sums_tokens(
     assert messages is not None
     assert messages.items[0].content == prompt
     assert messages.items[1].content == "## Summary\nComparison report [1]."
+    assert messages.items[1].thinking is not None
+    assert "Approved research plan" in messages.items[1].thinking
+    assert "Search FastAPI vs Litestar" in messages.items[1].thinking
     assert messages.items[1].input_tokens == 750
 
     spans = capfire.exporter.exported_spans_as_dict()

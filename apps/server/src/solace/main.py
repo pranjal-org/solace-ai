@@ -1,3 +1,5 @@
+import asyncio
+import logging
 import os
 import sys
 from collections.abc import AsyncGenerator
@@ -14,13 +16,20 @@ from solace.api.mcp import router as mcp_router
 from solace.api.runs import router as runs_router
 from solace.api.threads import router as threads_router
 from solace.config import RuntimeMode, Settings, get_settings
-from solace.db.session import dispose_engine, get_engine
+from solace.db.session import dispose_engine, get_engine, get_session_factory
+from solace.repositories import mcp as mcp_repo
 from solace.services.approvals import ApprovalRegistry
-from solace.services.mcp_manager import McpManager
+from solace.services.mcp_manager import (
+    McpConnectionError,
+    McpManager,
+    validate_http_mcp_url,
+)
 from solace.services.mcp_oauth import OAuthFlowRegistry
 from solace.services.runs import RunRegistry
 
+logger = logging.getLogger(__name__)
 _logfire_configured = False
+_HTTP_RETRY_DELAY_SECONDS = 2.0
 
 
 def _configure_logfire(cfg: Settings) -> None:
@@ -60,19 +69,88 @@ class ConfigResponse(BaseModel):
     features: dict[str, bool]
 
 
+async def _auto_connect_mcp_servers(
+    cfg: Settings,
+    mcp_manager: McpManager,
+    session_factory=None,
+) -> None:
+    """Connect enabled MCP servers on startup without blocking or crashing FastAPI."""
+    factory = session_factory or get_session_factory()
+    try:
+        async with factory() as session:
+            servers = await mcp_repo.list_servers(session)
+    except Exception:
+        logger.warning("Skipping MCP auto-connect: failed to load servers", exc_info=True)
+        return
+
+    async def _connect_one(server) -> None:
+        if not server.enabled:
+            return
+        if server.transport == "stdio" and not cfg.local_mcp_enabled:
+            return
+        if server.auth_type == "oauth" and not server.oauth_tokens:
+            return
+        if server.transport == "streamable_http" and cfg.runtime_mode == "hosted":
+            try:
+                validate_http_mcp_url(server.url or "", is_hosted=True)
+            except ValueError as exc:
+                logger.warning("Skipping MCP server '%s': %s", server.name, exc)
+                return
+
+        attempts = 2 if server.transport == "streamable_http" else 1
+        for attempt in range(attempts):
+            try:
+                await mcp_manager.connect_server(server, session_factory=factory)
+                logger.info("Auto-connected MCP server '%s'", server.name)
+                return
+            except McpConnectionError as exc:
+                if "OAuth sign-in required" in str(exc):
+                    logger.info(
+                        "Skipping auto-connect for '%s': OAuth sign-in required",
+                        server.name,
+                    )
+                    return
+                if attempt + 1 < attempts:
+                    await asyncio.sleep(_HTTP_RETRY_DELAY_SECONDS)
+                    continue
+                logger.warning(
+                    "Auto-connect failed for MCP server '%s': %s",
+                    server.name,
+                    exc,
+                )
+
+    await asyncio.gather(*[_connect_one(server) for server in servers])
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Manage FastAPI startup and shutdown lifecycle hooks.
 
-    Closes active MCP subprocess sessions and disposes the global SQLAlchemy
-    engine on shutdown so resources release cleanly.
+    Auto-connects enabled MCP servers in the background on startup, then
+    closes active MCP sessions and disposes the SQLAlchemy engine on shutdown.
     """
     logfire.instrument_sqlalchemy(engine=get_engine())
-    yield
+    cfg: Settings = getattr(app.state, "settings", None) or get_settings()
     mcp_manager: McpManager | None = getattr(app.state, "mcp_manager", None)
-    if mcp_manager is not None:
-        await mcp_manager.close_all()
-    await dispose_engine()
+
+    auto_connect_task: asyncio.Task[None] | None = None
+    if mcp_manager is not None and "pytest" not in sys.modules:
+        auto_connect_task = asyncio.create_task(
+            _auto_connect_mcp_servers(cfg, mcp_manager)
+        )
+
+    try:
+        yield
+    finally:
+        if auto_connect_task is not None and not auto_connect_task.done():
+            auto_connect_task.cancel()
+            try:
+                await auto_connect_task
+            except asyncio.CancelledError:
+                pass
+        if mcp_manager is not None:
+            await mcp_manager.close_all()
+        await dispose_engine()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

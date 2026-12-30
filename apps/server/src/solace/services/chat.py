@@ -34,9 +34,10 @@ _GENERIC_ERROR_DETAIL = "Failed to generate response"
 _DEFAULT_TOOL_RESULT_MAX_CHARS = 32_000
 _DENIED_TOOL_MESSAGE = "User denied permission to execute this tool."
 _PLAN_APPROVAL_INSTRUCTION = (
-    "Before calling any tools, propose a brief research plan in Markdown for "
-    "the question above (the queries/angles you intend to research and how you "
-    "will structure the final answer). Do not answer the question yet."
+    "Output ONLY a short research plan (max 6 bullet points) listing the 2-3 "
+    "search angles/queries you will run and the key facts you will verify.\n"
+    "STOP immediately after the plan. Do NOT write a report, Summary, findings, "
+    "or answers yet."
 )
 
 
@@ -292,13 +293,27 @@ async def stream_chat_turn(
                         stop_reason = "cancelled"
                         skip_tool_loop = True
                     else:
+                        prefix = "\n\n---\n\n" if thinking_parts else ""
+                        saved_plan = f"{prefix}### Approved research plan\n\n{plan_text}\n\n---\n\n"
+                        thinking_parts.append(saved_plan)
+                        yield ChatStreamItem(
+                            event="thinking_delta",
+                            data={"delta": saved_plan},
+                        )
                         history.append(ChatTurn(role="assistant", content=plan_text))
                         history.append(
                             ChatTurn(
                                 role="user",
                                 content=(
-                                    "Approved. Proceed with your research plan using the web tools. "
-                                    "Call `read_webpage` on relevant URLs before synthesizing your cited report."
+                                    "Approved. Execute your research plan thoroughly using the web tools:\n"
+                                    "1. Run 2-3 distinct `web_search` queries covering different angles of the topic.\n"
+                                    "2. Call `read_webpage` on 3-4 distinct URLs from DIFFERENT domains/source types "
+                                    "(e.g., official/primary source, news recap, stats or expert analysis). "
+                                    "Do NOT stop after reading just 1 page — if a URL fails to load, pick another.\n"
+                                    "3. Once you have read multiple sources, deliver a detailed, well-grounded Markdown report "
+                                    "with sections: Summary, Key Findings, Caveats / Gaps, and Sources.\n"
+                                    "4. Cite claims inline as [1] and list each source on its own bullet line under Sources "
+                                    "as `- [N] Title — URL`. Never invent facts or URLs."
                                 ),
                             )
                         )

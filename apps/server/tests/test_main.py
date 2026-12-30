@@ -77,3 +77,63 @@ def test_hosted_mode_rejects_wildcard_cors_origin() -> None:
         create_app(
             Settings(_env_file=None, runtime_mode="hosted", cors_origins="*")
         )
+
+
+async def test_auto_connect_mcp_servers_filters_and_retries(
+    test_engine,
+    db_session,
+) -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from solace.main import _auto_connect_mcp_servers
+    from solace.repositories import mcp as mcp_repo
+    from solace.services.mcp_manager import McpConnectionError
+
+    session_factory = async_sessionmaker(
+        bind=test_engine, class_=AsyncSession, expire_on_commit=False
+    )
+    http_ok = await mcp_repo.create_server(
+        db_session,
+        name="Web Search",
+        transport="streamable_http",
+        url="https://web-search.example/mcp",
+    )
+    await mcp_repo.create_server(
+        db_session,
+        name="Disabled Server",
+        transport="streamable_http",
+        url="http://127.0.0.1:8101/mcp",
+        enabled=False,
+    )
+    await mcp_repo.create_server(
+        db_session,
+        name="Unauth OAuth",
+        transport="streamable_http",
+        url="https://example.com/mcp",
+        auth_type="oauth",
+    )
+    await mcp_repo.create_server(
+        db_session,
+        name="Local Stdio",
+        transport="stdio",
+        command="python",
+        args=[],
+    )
+
+    attempts: list[str] = []
+
+    class _FakeManager:
+        async def connect_server(self, server, *, session_factory=None):
+            attempts.append(server.name)
+            if server.id == http_ok.id and len(attempts) == 1:
+                raise McpConnectionError("still starting")
+            return []
+
+    await _auto_connect_mcp_servers(
+        Settings(_env_file=None, runtime_mode="hosted"),
+        _FakeManager(),  # type: ignore[arg-type]
+        session_factory=session_factory,
+    )
+
+    # Hosted mode skips stdio; skips disabled and unauthenticated OAuth; retries HTTP once.
+    assert attempts == ["Web Search", "Web Search"]

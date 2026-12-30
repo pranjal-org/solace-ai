@@ -43,15 +43,6 @@ export function ChatHeader({
           <UsageBadge usage={usage} />
         )}
 
-        {config && connectionStatus === "connected" && (
-          <span
-            title={`Provider: ${config.provider}`}
-            className="hidden items-center rounded-full bg-[#E8F1FF] px-2.5 py-1 font-mono text-[11px] font-medium text-[#0066D6] sm:inline-flex"
-          >
-            {config.model}
-          </span>
-        )}
-
         <span
           title={
             connectionStatus === "connected" && config

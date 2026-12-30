@@ -159,6 +159,23 @@ export function App() {
             modelName={
               connection.status === "connected" ? connection.config.model : null
             }
+            providerName={
+              connection.status === "connected"
+                ? connection.config.provider
+                : null
+            }
+            deepResearchModelName={
+              connection.status === "connected"
+                ? (connection.config.deep_research_model ??
+                  connection.config.model)
+                : null
+            }
+            deepResearchProviderName={
+              connection.status === "connected"
+                ? (connection.config.deep_research_provider ??
+                  connection.config.provider)
+                : null
+            }
           />
         </div>
       </div>

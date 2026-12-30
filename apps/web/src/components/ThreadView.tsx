@@ -90,6 +90,9 @@ interface ThreadViewProps {
   onDismissStreamError: () => void;
   onClearRestoredDraft: () => void;
   modelName: string | null;
+  providerName?: string | null;
+  deepResearchModelName?: string | null;
+  deepResearchProviderName?: string | null;
 }
 
 /**
@@ -122,6 +125,9 @@ export function ThreadView({
   onDismissStreamError,
   onClearRestoredDraft,
   modelName,
+  providerName,
+  deepResearchModelName,
+  deepResearchProviderName,
 }: ThreadViewProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const shouldAutoScrollRef = useRef(true);
@@ -374,6 +380,10 @@ export function ThreadView({
           onStop={onStopStream}
           onDismissError={onDismissStreamError}
           onClearRestoredDraft={onClearRestoredDraft}
+          modelName={modelName}
+          providerName={providerName}
+          deepResearchModelName={deepResearchModelName}
+          deepResearchProviderName={deepResearchProviderName}
         />
       </div>
     </main>

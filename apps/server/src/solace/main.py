@@ -58,6 +58,8 @@ class ConfigResponse(BaseModel):
     runtime_mode: RuntimeMode
     provider: str
     model: str
+    deep_research_provider: str
+    deep_research_model: str
     oauth_callback_url: str
     features: dict[str, bool]
 
@@ -227,6 +229,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             runtime_mode=cfg.runtime_mode,
             provider="gemini",
             model=cfg.gemini_model,
+            deep_research_provider="openrouter" if cfg.openrouter_api_key else "gemini",
+            deep_research_model=(
+                cfg.openrouter_model if cfg.openrouter_api_key else cfg.gemini_model
+            ),
             oauth_callback_url=cfg.oauth_callback_url,
             features=cfg.public_features,
         )

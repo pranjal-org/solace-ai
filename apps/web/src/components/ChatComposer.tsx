@@ -17,6 +17,10 @@ interface ChatComposerProps {
   onStop: () => Promise<void>;
   onDismissError: () => void;
   onClearRestoredDraft: () => void;
+  modelName?: string | null;
+  providerName?: string | null;
+  deepResearchModelName?: string | null;
+  deepResearchProviderName?: string | null;
 }
 
 /**
@@ -34,6 +38,10 @@ export function ChatComposer({
   onStop,
   onDismissError,
   onClearRestoredDraft,
+  modelName,
+  providerName,
+  deepResearchModelName,
+  deepResearchProviderName,
 }: ChatComposerProps) {
   const [draft, setDraft] = useState("");
   const [deepResearch, setDeepResearch] = useState(false);
@@ -63,6 +71,12 @@ export function ChatComposer({
   const isOverLimit = draft.length > MESSAGE_CONTENT_MAX_LENGTH;
   const canSend =
     !disabled && !isStreaming && trimmedLength > 0 && !isOverLimit;
+  const activeModel = deepResearch
+    ? (deepResearchModelName ?? modelName ?? null)
+    : (modelName ?? null);
+  const activeProvider = deepResearch
+    ? (deepResearchProviderName ?? providerName ?? null)
+    : (providerName ?? null);
 
   const submit = () => {
     if (!canSend) {
@@ -160,33 +174,46 @@ export function ChatComposer({
               )}
             </div>
 
-            {isStreaming ? (
-              <button
-                type="button"
-                disabled={isStopping}
-                onClick={() => void onStop()}
-                aria-label="Stop generating"
-                title="Stop generating"
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#17181C] text-white shadow-sm transition hover:bg-black/80 active:scale-95 disabled:opacity-50"
-              >
-                <Square className="h-3 w-3 fill-current" aria-hidden="true" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={!canSend}
-                onClick={submit}
-                aria-label="Send message"
-                title="Send message"
-                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition active:scale-95 ${
-                  canSend
-                    ? "solace-gradient text-white shadow-[0_3px_10px_rgba(64,96,245,0.3)] hover:opacity-95"
-                    : "bg-[#E2E6EE] text-[#848B9C]"
-                }`}
-              >
-                <ArrowUp className="h-4 w-4 stroke-[2.25]" aria-hidden="true" />
-              </button>
-            )}
+            <div className="flex items-center gap-2">
+              {activeModel && (
+                <span
+                  title={
+                    activeProvider ? `Provider: ${activeProvider}` : activeModel
+                  }
+                  className="hidden max-w-[220px] truncate rounded-full bg-white/75 px-2.5 py-1 font-mono text-[11px] font-medium text-[#5A6070] ring-1 ring-black/[0.06] sm:inline-flex"
+                >
+                  {activeModel}
+                </span>
+              )}
+
+              {isStreaming ? (
+                <button
+                  type="button"
+                  disabled={isStopping}
+                  onClick={() => void onStop()}
+                  aria-label="Stop generating"
+                  title="Stop generating"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#17181C] text-white shadow-sm transition hover:bg-black/80 active:scale-95 disabled:opacity-50"
+                >
+                  <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!canSend}
+                  onClick={submit}
+                  aria-label="Send message"
+                  title="Send message"
+                  className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition active:scale-95 ${
+                    canSend
+                      ? "solace-gradient text-white shadow-[0_3px_10px_rgba(64,96,245,0.3)] hover:opacity-95"
+                      : "bg-[#E2E6EE] text-[#848B9C]"
+                  }`}
+                >
+                  <ArrowUp className="h-4 w-4 stroke-[2.25]" aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
 

@@ -14,6 +14,8 @@ export interface ConfigResponse {
   runtime_mode: "local" | "hosted";
   provider: string;
   model: string;
+  deep_research_provider?: string;
+  deep_research_model?: string;
   oauth_callback_url?: string;
   features: Record<string, boolean>;
 }

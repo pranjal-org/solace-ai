@@ -33,6 +33,8 @@ def test_config_endpoint_excludes_secrets() -> None:
         "runtime_mode": "local",
         "provider": "gemini",
         "model": "gemini-3.1-flash-lite",
+        "deep_research_provider": "gemini",
+        "deep_research_model": "gemini-3.1-flash-lite",
         "oauth_callback_url": "http://127.0.0.1:8000/api/mcp/oauth/callback",
         "features": {
             "mcp": True,

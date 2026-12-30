@@ -29,7 +29,7 @@ from solace.services.runs import RunRegistry, get_run_registry
 router = APIRouter(prefix="/api/threads", tags=["threads"])
 
 DEEP_RESEARCH_TOOLS = frozenset({"web_search", "read_webpage"})
-DEEP_RESEARCH_MAX_ITERATIONS = 6
+DEEP_RESEARCH_MAX_ITERATIONS = 15
 
 
 def _build_deep_research_prompt(query: str) -> str:

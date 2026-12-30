@@ -31,7 +31,7 @@ from solace.services.mcp_manager import McpConnectionError, McpManager
 from solace.services.runs import RunRegistry
 
 _GENERIC_ERROR_DETAIL = "Failed to generate response"
-_DEFAULT_TOOL_RESULT_MAX_CHARS = 32_000
+_DEFAULT_TOOL_RESULT_MAX_CHARS = 45_000
 _DENIED_TOOL_MESSAGE = "User denied permission to execute this tool."
 _PLAN_APPROVAL_INSTRUCTION = (
     "Output ONLY a short research plan (max 6 bullet points) listing the 2-3 "

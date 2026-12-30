@@ -6,7 +6,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 import trafilatura
 
-MAX_CHARS = 8_000
+MAX_CHARS = 40_000
 MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB raw download cap before HTML extraction
 MAX_REDIRECTS = 3
 FETCH_TIMEOUT_SECONDS = 15.0

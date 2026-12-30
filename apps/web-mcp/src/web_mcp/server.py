@@ -37,12 +37,15 @@ def create_server() -> MCPServer:
     async def read_webpage(url: str) -> str:
         """Fetch a public webpage and extract clean readable Markdown content.
 
-        Output is strictly capped at 8,000 characters to control token cost.
+        Output is strictly capped at 40,000 characters.
 
         Args:
             url: Public ``http://`` or ``https://`` URL to fetch.
         """
-        return await fetch_webpage_markdown(url)
+        try:
+            return await fetch_webpage_markdown(url)
+        except (ValueError, RuntimeError) as exc:
+            return f"Could not read webpage ({url}): {exc}"
 
     return mcp
 

@@ -145,11 +145,15 @@ export function App() {
             streamError={streamState.streamError}
             errorByMessageId={streamState.errorByMessageId}
             pendingApprovalsByToolCallId={streamState.pendingApprovalsByToolCallId}
+            pendingPlanApprovalByMessageId={
+              streamState.pendingPlanApprovalByMessageId
+            }
             submittingApprovalId={streamState.submittingApprovalId}
             restoredDraft={streamState.restoredDraft}
             onSendMessage={streamState.sendMessage}
             onStopStream={streamState.stopStream}
             onApproveToolCall={streamState.approveToolCall}
+            onRespondToPlanApproval={streamState.respondToPlanApproval}
             onDismissStreamError={streamState.dismissStreamError}
             onClearRestoredDraft={streamState.clearRestoredDraft}
             modelName={

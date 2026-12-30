@@ -33,6 +33,11 @@ from solace.services.runs import RunRegistry
 _GENERIC_ERROR_DETAIL = "Failed to generate response"
 _DEFAULT_TOOL_RESULT_MAX_CHARS = 32_000
 _DENIED_TOOL_MESSAGE = "User denied permission to execute this tool."
+_PLAN_APPROVAL_INSTRUCTION = (
+    "Before calling any tools, propose a brief research plan in Markdown for "
+    "the question above (the queries/angles you intend to research and how you "
+    "will structure the final answer). Do not answer the question yet."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,8 +198,113 @@ async def stream_chat_turn(
                     },
                 )
 
+            # 1b. Deep Research: draft an LLM-generated plan and wait for approval.
+            skip_tool_loop = False
+            if mode == "deep_research" and approval_registry is not None:
+                plan_history = list(history)
+                if plan_history and plan_history[-1].role == "user":
+                    plan_history[-1] = ChatTurn(
+                        role="user",
+                        content=f"{plan_history[-1].content}\n\n{_PLAN_APPROVAL_INSTRUCTION}",
+                    )
+                else:
+                    plan_history.append(
+                        ChatTurn(role="user", content=_PLAN_APPROVAL_INSTRUCTION)
+                    )
+
+                plan_parts: list[str] = []
+                iterations += 1
+                async for event in provider.stream_chat(
+                    plan_history,
+                    cancel_event,
+                    tools=None,
+                ):
+                    if isinstance(event, ThinkingDeltaEvent):
+                        if ttft_ms is None:
+                            ttft_ms = int((time.monotonic() - turn_start_mono) * 1000)
+                        thinking_parts.append(event.text)
+                        yield ChatStreamItem(
+                            event="thinking_delta", data={"delta": event.text}
+                        )
+                    elif isinstance(event, TextDeltaEvent):
+                        if ttft_ms is None:
+                            ttft_ms = int((time.monotonic() - turn_start_mono) * 1000)
+                        plan_parts.append(event.text)
+                    elif isinstance(event, UsageEvent):
+                        saw_usage = True
+                        total_input_tokens += event.usage.input_tokens
+                        total_output_tokens += event.usage.output_tokens
+                        total_thinking_tokens += event.usage.thinking_tokens
+
+                    if cancel_event.is_set():
+                        final_status = "cancelled"
+                        stop_reason = "cancelled"
+                        break
+
+                plan_text = "".join(plan_parts).strip()
+                if cancel_event.is_set() or not plan_text:
+                    if plan_text:
+                        text_parts.append(plan_text)
+                    final_status = "cancelled"
+                    stop_reason = "cancelled"
+                    skip_tool_loop = True
+                else:
+                    plan_approval_id = uuid.uuid4()
+                    active_approval_id = plan_approval_id
+                    approval_registry.register(
+                        approval_id=plan_approval_id,
+                        tool_call_id=prepared.assistant_message_id,
+                        mcp_server_id=None,
+                        server_name="deep_research",
+                        tool_name="research_plan",
+                    )
+                    yield ChatStreamItem(
+                        event="research_plan_approval",
+                        data={
+                            "approval_id": str(plan_approval_id),
+                            "message_id": str(prepared.assistant_message_id),
+                            "plan": plan_text,
+                        },
+                    )
+                    try:
+                        with logfire.span("research.plan_approval") as plan_span:
+                            plan_decision = await approval_registry.wait(
+                                plan_approval_id,
+                                cancel_event,
+                            )
+                            plan_span.set_attribute("decision", plan_decision)
+                    finally:
+                        approval_registry.unregister(plan_approval_id)
+                        active_approval_id = None
+
+                    yield ChatStreamItem(
+                        event="research_plan_resolved",
+                        data={
+                            "approval_id": str(plan_approval_id),
+                            "message_id": str(prepared.assistant_message_id),
+                            "decision": plan_decision,
+                        },
+                    )
+
+                    if plan_decision != "allow_once" or cancel_event.is_set():
+                        text_parts.append(plan_text)
+                        final_status = "cancelled"
+                        stop_reason = "cancelled"
+                        skip_tool_loop = True
+                    else:
+                        history.append(ChatTurn(role="assistant", content=plan_text))
+                        history.append(
+                            ChatTurn(
+                                role="user",
+                                content=(
+                                    "Approved. Proceed with your research plan using the web tools. "
+                                    "Call `read_webpage` on relevant URLs before synthesizing your cited report."
+                                ),
+                            )
+                        )
+
             # 2. Bounded agentic tool-calling loop.
-            for iteration in range(max(1, max_tool_iterations)):
+            for iteration in range(0 if skip_tool_loop else max(1, max_tool_iterations)):
                 iterations += 1
                 iteration_tool_calls: list[ToolCallRequest] = []
                 iteration_text_parts: list[str] = []

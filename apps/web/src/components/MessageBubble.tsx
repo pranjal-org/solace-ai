@@ -1,7 +1,12 @@
 import { AlertTriangle, Check, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { Message, ToolApprovalDecision } from "../lib/api";
+import type {
+  Message,
+  PendingPlanApproval,
+  ToolApprovalDecision,
+} from "../lib/api";
 import { MarkdownContent } from "./MarkdownContent";
+import { ResearchPlanApprovalCard } from "./ResearchPlanApprovalCard";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { ToolApprovalCard } from "./ToolApprovalCard";
 import { ToolCallCard } from "./ToolCallCard";
@@ -15,11 +20,17 @@ interface MessageBubbleProps {
   isStreaming: boolean;
   errorDetail?: string;
   pendingApprovalsByToolCallId: Record<string, string>;
+  pendingPlanApproval?: PendingPlanApproval;
   submittingApprovalId: string | null;
   onApproveToolCall: (
     toolCallId: string,
     approvalId: string,
     decision: ToolApprovalDecision,
+  ) => Promise<void>;
+  onRespondToPlanApproval: (
+    messageId: string,
+    approvalId: string,
+    approved: boolean,
   ) => Promise<void>;
 }
 
@@ -51,8 +62,10 @@ export function MessageBubble({
   isStreaming,
   errorDetail,
   pendingApprovalsByToolCallId,
+  pendingPlanApproval,
   submittingApprovalId,
   onApproveToolCall,
+  onRespondToPlanApproval,
 }: MessageBubbleProps) {
   const [copied, setCopied] = useState(false);
   const resetTimerRef = useRef<number | null>(null);
@@ -83,7 +96,11 @@ export function MessageBubble({
   const hasContent = message.content.length > 0;
   const limitMatch = LIMIT_NOTICE_RE.exec(message.content);
   const showWaitingIndicator =
-    isStreaming && !hasThinking && !hasToolCalls && !hasContent;
+    isStreaming &&
+    !hasThinking &&
+    !hasToolCalls &&
+    !hasContent &&
+    !pendingPlanApproval;
 
   const handleCopy = async () => {
     if (!message.content) {
@@ -128,6 +145,17 @@ export function MessageBubble({
               thinking={message.thinking ?? ""}
               isStreaming={isStreaming}
               hasContent={hasContent}
+            />
+          )}
+
+          {pendingPlanApproval && (
+            <ResearchPlanApprovalCard
+              messageId={message.id}
+              approval={pendingPlanApproval}
+              submitting={
+                submittingApprovalId === pendingPlanApproval.approvalId
+              }
+              onDecide={onRespondToPlanApproval}
             />
           )}
 

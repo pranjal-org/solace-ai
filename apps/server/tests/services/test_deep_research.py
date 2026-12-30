@@ -21,6 +21,7 @@ from solace.providers.base import (
 )
 from solace.repositories import mcp as mcp_repo
 from solace.repositories import threads as threads_repo
+from solace.services.approvals import ApprovalRegistry
 from solace.services.chat import stream_chat_turn
 from solace.services.mcp_manager import McpToolExecutionResult, McpToolInfo
 from solace.services.runs import RunRegistry
@@ -55,6 +56,7 @@ class _StubProvider(LLMProvider):
 class _StubMcpManager:
     def __init__(self, tools: list[McpToolInfo]) -> None:
         self._tools = tools
+        self.calls: list[str] = []
 
     def list_active_tools(self) -> list[McpToolInfo]:
         return list(self._tools)
@@ -65,21 +67,18 @@ class _StubMcpManager:
         arguments: dict[str, object],
         timeout_seconds: int = 30,
     ) -> McpToolExecutionResult:
+        self.calls.append(qualified_name)
         if qualified_name.endswith("web_search"):
-            return McpToolExecutionResult(text="1. **Docs**\nURL: https://example.com", is_error=False)
+            return McpToolExecutionResult(
+                text="1. **Docs**\nURL: https://example.com", is_error=False
+            )
         return McpToolExecutionResult(text="Full page content.", is_error=False)
 
 
-async def test_deep_research_free_form_loop_filters_and_auto_approves(
-    capfire: CaptureLogfire,
-    test_engine: AsyncEngine,
+async def _make_research_fixture(
     db_session: AsyncSession,
-) -> None:
-    session_factory = async_sessionmaker(
-        bind=test_engine,
-        class_=AsyncSession,
-        expire_on_commit=False,
-    )
+    query: str = "Compare FastAPI vs Litestar",
+):
     server = await mcp_repo.create_server(
         db_session,
         name=f"web-{uuid.uuid4().hex[:6]}",
@@ -107,12 +106,10 @@ async def test_deep_research_free_form_loop_filters_and_auto_approves(
         server_name=server.name,
         name="delete_repo",
         qualified_name="mcp__github__delete_repo",
-        description="Dangerous unrelated tool",
+        description="Unrelated tool",
         input_schema={"type": "object", "properties": {}},
     )
-
-    prompt = _build_deep_research_prompt("Compare FastAPI vs Litestar")
-    assert prompt.startswith("Compare FastAPI vs Litestar")
+    prompt = _build_deep_research_prompt(query)
     thread = await threads_repo.create_thread(db_session)
     prepared = await threads_repo.prepare_message_turn(
         db_session,
@@ -121,9 +118,29 @@ async def test_deep_research_free_form_loop_filters_and_auto_approves(
         model="gemini-3.1-flash-lite",
     )
     assert prepared is not None
+    return thread, prepared, prompt, [search_tool, read_tool, other_tool]
+
+
+async def test_deep_research_plan_approved_runs_loop_and_sums_tokens(
+    capfire: CaptureLogfire,
+    test_engine: AsyncEngine,
+    db_session: AsyncSession,
+) -> None:
+    session_factory = async_sessionmaker(
+        bind=test_engine, class_=AsyncSession, expire_on_commit=False
+    )
+    thread, prepared, prompt, tools = await _make_research_fixture(db_session)
+    approvals = ApprovalRegistry()
+    mcp_manager = _StubMcpManager(tools)
 
     provider = _StubProvider(
         [
+            # Call 1: plan (no tools)
+            [
+                TextDeltaEvent(text="**Plan:**\n1. Search FastAPI vs Litestar"),
+                UsageEvent(usage=UsageStats(input_tokens=50, output_tokens=15)),
+            ],
+            # Call 2: web_search
             [
                 ToolCallEvent(
                     call=ToolCallRequest(
@@ -134,6 +151,7 @@ async def test_deep_research_free_form_loop_filters_and_auto_approves(
                 ),
                 UsageEvent(usage=UsageStats(input_tokens=100, output_tokens=20)),
             ],
+            # Call 3: read_webpage
             [
                 ToolCallEvent(
                     call=ToolCallRequest(
@@ -144,6 +162,7 @@ async def test_deep_research_free_form_loop_filters_and_auto_approves(
                 ),
                 UsageEvent(usage=UsageStats(input_tokens=200, output_tokens=20)),
             ],
+            # Call 4: final report
             [
                 TextDeltaEvent(text="## Summary\nComparison report [1]."),
                 UsageEvent(usage=UsageStats(input_tokens=400, output_tokens=60)),
@@ -151,48 +170,142 @@ async def test_deep_research_free_form_loop_filters_and_auto_approves(
         ]
     )
 
-    items = [
-        item
-        async for item in stream_chat_turn(
-            thread_id=thread.id,
-            prepared=prepared,
-            provider=provider,
-            run_registry=RunRegistry(),
-            session_factory=session_factory,
-            mcp_manager=_StubMcpManager([search_tool, read_tool, other_tool]),  # type: ignore[arg-type]
-            max_tool_iterations=6,
-            mode="deep_research",
-            allowed_tool_names=DEEP_RESEARCH_TOOLS,
-            auto_approve_tool_names=DEEP_RESEARCH_TOOLS,
-        )
-    ]
+    items = []
+    async for item in stream_chat_turn(
+        thread_id=thread.id,
+        prepared=prepared,
+        provider=provider,
+        run_registry=RunRegistry(),
+        session_factory=session_factory,
+        mcp_manager=mcp_manager,  # type: ignore[arg-type]
+        approval_registry=approvals,
+        max_tool_iterations=6,
+        mode="deep_research",
+        allowed_tool_names=DEEP_RESEARCH_TOOLS,
+        auto_approve_tool_names=DEEP_RESEARCH_TOOLS,
+    ):
+        items.append(item)
+        if item.event == "research_plan_approval":
+            assert "Plan:" in item.data["plan"]
+            approvals.resolve(uuid.UUID(item.data["approval_id"]), "allow_once")
 
-    # Only web_search & read_webpage were exposed; unrelated tools were hidden.
-    assert set(provider.seen_tool_names[0]) == {
+    # Planning call had no tools; loop only exposed web_search & read_webpage.
+    assert provider.seen_tool_names[0] == []
+    assert set(provider.seen_tool_names[1]) == {
         "mcp__web__web_search",
         "mcp__web__read_webpage",
     }
-    # No approval prompts emitted for Deep Research web tools.
+    assert any(i.event == "research_plan_resolved" and i.data["decision"] == "allow_once" for i in items)
     assert not any(i.event == "tool_approval_required" for i in items)
     assert items[-1].event == "done"
     assert items[-1].data["status"] == "complete"
+    assert mcp_manager.calls == ["mcp__web__web_search", "mcp__web__read_webpage"]
 
-    # Saved user message matches exactly what Gemini received.
-    assert provider.seen_histories[0][-1].content == prompt
     messages = await threads_repo.list_thread_messages(db_session, thread.id)
     assert messages is not None
     assert messages.items[0].content == prompt
     assert messages.items[1].content == "## Summary\nComparison report [1]."
-    assert messages.items[1].input_tokens == 700
+    assert messages.items[1].input_tokens == 750
 
-    turn_spans = [
+    spans = capfire.exporter.exported_spans_as_dict()
+    plan_spans = [
         s
-        for s in capfire.exporter.exported_spans_as_dict()
-        if s["name"] == "chat.turn"
+        for s in spans
+        if s["name"] == "research.plan_approval"
         and (s.get("attributes") or {}).get("logfire.span_type") != "pending_span"
     ]
-    assert turn_spans[-1]["attributes"]["mode"] == "deep_research"
-    assert turn_spans[-1]["attributes"]["iterations"] == 3
+    assert plan_spans[-1]["attributes"]["decision"] == "allow_once"
+
+
+async def test_deep_research_plan_denied_skips_tools_and_keeps_plan(
+    test_engine: AsyncEngine,
+    db_session: AsyncSession,
+) -> None:
+    session_factory = async_sessionmaker(
+        bind=test_engine, class_=AsyncSession, expire_on_commit=False
+    )
+    thread, prepared, _prompt, tools = await _make_research_fixture(db_session)
+    approvals = ApprovalRegistry()
+    mcp_manager = _StubMcpManager(tools)
+
+    provider = _StubProvider(
+        [
+            [
+                TextDeltaEvent(text="**Plan:**\n1. Search cricket highlights"),
+                UsageEvent(usage=UsageStats(input_tokens=40, output_tokens=10)),
+            ]
+        ]
+    )
+
+    items = []
+    async for item in stream_chat_turn(
+        thread_id=thread.id,
+        prepared=prepared,
+        provider=provider,
+        run_registry=RunRegistry(),
+        session_factory=session_factory,
+        mcp_manager=mcp_manager,  # type: ignore[arg-type]
+        approval_registry=approvals,
+        max_tool_iterations=6,
+        mode="deep_research",
+        allowed_tool_names=DEEP_RESEARCH_TOOLS,
+        auto_approve_tool_names=DEEP_RESEARCH_TOOLS,
+    ):
+        items.append(item)
+        if item.event == "research_plan_approval":
+            approvals.resolve(uuid.UUID(item.data["approval_id"]), "deny")
+
+    assert mcp_manager.calls == []
+    assert any(i.event == "research_plan_resolved" and i.data["decision"] == "deny" for i in items)
+    assert items[-1].event == "done"
+    assert items[-1].data["status"] == "cancelled"
+
+    messages = await threads_repo.list_thread_messages(db_session, thread.id)
+    assert messages is not None
+    assert messages.items[1].status == "cancelled"
+    assert "Search cricket highlights" in messages.items[1].content
+
+
+async def test_deep_research_plan_cancelled_mid_approval(
+    test_engine: AsyncEngine,
+    db_session: AsyncSession,
+) -> None:
+    session_factory = async_sessionmaker(
+        bind=test_engine, class_=AsyncSession, expire_on_commit=False
+    )
+    thread, prepared, _prompt, tools = await _make_research_fixture(db_session)
+    approvals = ApprovalRegistry()
+    runs = RunRegistry()
+    mcp_manager = _StubMcpManager(tools)
+
+    provider = _StubProvider(
+        [[TextDeltaEvent(text="**Plan:**\n1. Wait for cancel")]]
+    )
+
+    run_id = None
+    items = []
+    async for item in stream_chat_turn(
+        thread_id=thread.id,
+        prepared=prepared,
+        provider=provider,
+        run_registry=runs,
+        session_factory=session_factory,
+        mcp_manager=mcp_manager,  # type: ignore[arg-type]
+        approval_registry=approvals,
+        max_tool_iterations=6,
+        mode="deep_research",
+        allowed_tool_names=DEEP_RESEARCH_TOOLS,
+        auto_approve_tool_names=DEEP_RESEARCH_TOOLS,
+    ):
+        items.append(item)
+        if item.event == "meta":
+            run_id = uuid.UUID(item.data["run_id"])
+        elif item.event == "research_plan_approval" and run_id is not None:
+            runs.cancel(run_id)
+
+    assert mcp_manager.calls == []
+    assert items[-1].event == "done"
+    assert items[-1].data["status"] == "cancelled"
 
 
 async def test_deep_research_returns_409_when_web_tools_missing(

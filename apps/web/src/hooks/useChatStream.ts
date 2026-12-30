@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type ChatMode,
   type Message,
+  type PendingPlanApproval,
   type Thread,
   type ToolApprovalDecision,
   type ToolCall,
@@ -43,6 +44,7 @@ export interface UseChatStreamResult {
   streamError: string | null;
   errorByMessageId: Record<string, string>;
   pendingApprovalsByToolCallId: Record<string, string>;
+  pendingPlanApprovalByMessageId: Record<string, PendingPlanApproval>;
   submittingApprovalId: string | null;
   restoredDraft: RestoredDraft | null;
   sendMessage: (content: string, mode?: ChatMode) => Promise<boolean>;
@@ -51,6 +53,11 @@ export interface UseChatStreamResult {
     toolCallId: string,
     approvalId: string,
     decision: ToolApprovalDecision,
+  ) => Promise<void>;
+  respondToPlanApproval: (
+    messageId: string,
+    approvalId: string,
+    approved: boolean,
   ) => Promise<void>;
   dismissStreamError: () => void;
   clearRestoredDraft: () => void;
@@ -115,6 +122,8 @@ export function useChatStream({
   >({});
   const [pendingApprovalsByToolCallId, setPendingApprovalsByToolCallId] =
     useState<Record<string, string>>({});
+  const [pendingPlanApprovalByMessageId, setPendingPlanApprovalByMessageId] =
+    useState<Record<string, PendingPlanApproval>>({});
   const [submittingApprovalId, setSubmittingApprovalId] = useState<
     string | null
   >(null);
@@ -153,6 +162,7 @@ export function useChatStream({
       setIsStopping(false);
       setStreamingMessageId(null);
       setPendingApprovalsByToolCallId({});
+      setPendingPlanApprovalByMessageId({});
       setSubmittingApprovalId(null);
     }
   }, []);
@@ -231,6 +241,33 @@ export function useChatStream({
     [onApprovalRuleSaved],
   );
 
+  const respondToPlanApproval = useCallback(
+    async (messageId: string, approvalId: string, approved: boolean) => {
+      setSubmittingApprovalId(approvalId);
+      setStreamError(null);
+      try {
+        await submitToolApproval(approvalId, approved ? "allow_once" : "deny");
+        setPendingPlanApprovalByMessageId((prev) => {
+          if (!(messageId in prev)) {
+            return prev;
+          }
+          const next = { ...prev };
+          delete next[messageId];
+          return next;
+        });
+      } catch (err) {
+        setStreamError(
+          toErrorMessage(err, "Unable to submit research plan decision."),
+        );
+      } finally {
+        if (isMountedRef.current) {
+          setSubmittingApprovalId(null);
+        }
+      }
+    },
+    [],
+  );
+
   const sendMessage = useCallback(
     async (rawContent: string, mode: ChatMode = "chat"): Promise<boolean> => {
       const content = rawContent.trim();
@@ -240,6 +277,7 @@ export function useChatStream({
 
       setStreamError(null);
       setPendingApprovalsByToolCallId({});
+      setPendingPlanApprovalByMessageId({});
       stopRequestedRef.current = false;
 
       let targetThreadId = activeThreadId;
@@ -457,6 +495,29 @@ export function useChatStream({
                 onUsageUpdated?.();
                 break;
               }
+              case "research_plan_approval": {
+                const data = event.data;
+                setPendingPlanApprovalByMessageId((prev) => ({
+                  ...prev,
+                  [data.message_id]: {
+                    approvalId: data.approval_id,
+                    plan: data.plan,
+                  },
+                }));
+                break;
+              }
+              case "research_plan_resolved": {
+                const data = event.data;
+                setPendingPlanApprovalByMessageId((prev) => {
+                  if (!(data.message_id in prev)) {
+                    return prev;
+                  }
+                  const next = { ...prev };
+                  delete next[data.message_id];
+                  return next;
+                });
+                break;
+              }
               case "done": {
                 const targetId = assistantMsgId;
                 updateMessage(targetId, (msg) => ({
@@ -552,11 +613,13 @@ export function useChatStream({
     streamError,
     errorByMessageId,
     pendingApprovalsByToolCallId,
+    pendingPlanApprovalByMessageId,
     submittingApprovalId,
     restoredDraft,
     sendMessage,
     stopStream,
     approveToolCall,
+    respondToPlanApproval,
     dismissStreamError,
     clearRestoredDraft,
   };

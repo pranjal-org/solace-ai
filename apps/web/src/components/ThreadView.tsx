@@ -15,6 +15,7 @@ import {
   API_BASE_URL,
   type ChatMode,
   type Message,
+  type PendingPlanApproval,
   type Thread,
   type ToolApprovalDecision,
 } from "../lib/api";
@@ -71,6 +72,7 @@ interface ThreadViewProps {
   streamError: string | null;
   errorByMessageId: Record<string, string>;
   pendingApprovalsByToolCallId: Record<string, string>;
+  pendingPlanApprovalByMessageId: Record<string, PendingPlanApproval>;
   submittingApprovalId: string | null;
   restoredDraft: RestoredDraft | null;
   onSendMessage: (content: string, mode?: ChatMode) => Promise<boolean>;
@@ -79,6 +81,11 @@ interface ThreadViewProps {
     toolCallId: string,
     approvalId: string,
     decision: ToolApprovalDecision,
+  ) => Promise<void>;
+  onRespondToPlanApproval: (
+    messageId: string,
+    approvalId: string,
+    approved: boolean,
   ) => Promise<void>;
   onDismissStreamError: () => void;
   onClearRestoredDraft: () => void;
@@ -105,11 +112,13 @@ export function ThreadView({
   streamError,
   errorByMessageId,
   pendingApprovalsByToolCallId,
+  pendingPlanApprovalByMessageId,
   submittingApprovalId,
   restoredDraft,
   onSendMessage,
   onStopStream,
   onApproveToolCall,
+  onRespondToPlanApproval,
   onDismissStreamError,
   onClearRestoredDraft,
   modelName,
@@ -319,8 +328,10 @@ export function ThreadView({
               }
               errorDetail={errorByMessageId[message.id]}
               pendingApprovalsByToolCallId={pendingApprovalsByToolCallId}
+              pendingPlanApproval={pendingPlanApprovalByMessageId[message.id]}
               submittingApprovalId={submittingApprovalId}
               onApproveToolCall={onApproveToolCall}
+              onRespondToPlanApproval={onRespondToPlanApproval}
             />
           ))}
         </div>

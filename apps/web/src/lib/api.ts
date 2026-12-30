@@ -221,6 +221,12 @@ export interface ThreadUsageResponse {
 /** Supported chat execution modes sent to `POST /api/threads/{id}/messages`. */
 export type ChatMode = "chat" | "deep_research";
 
+/** Pending Deep Research plan awaiting user approval before web searches run. */
+export interface PendingPlanApproval {
+  approvalId: string;
+  plan: string;
+}
+
 /** Normalized SSE event emitted by `POST /api/threads/{threadId}/messages`. */
 export type StreamEvent =
   | {
@@ -289,6 +295,22 @@ export type StreamEvent =
       };
     }
   | {
+      event: "research_plan_approval";
+      data: {
+        approval_id: string;
+        message_id: string;
+        plan: string;
+      };
+    }
+  | {
+      event: "research_plan_resolved";
+      data: {
+        approval_id: string;
+        message_id: string;
+        decision: ToolApprovalDecision | "cancelled";
+      };
+    }
+  | {
       event: "done";
       data: {
         run_id: string;
@@ -314,6 +336,8 @@ const KNOWN_STREAM_EVENTS = new Set<StreamEvent["event"]>([
   "tool_approval_required",
   "tool_call_started",
   "tool_call_completed",
+  "research_plan_approval",
+  "research_plan_resolved",
   "done",
   "error",
 ]);

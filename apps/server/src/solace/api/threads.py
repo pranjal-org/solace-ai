@@ -33,18 +33,14 @@ DEEP_RESEARCH_MAX_ITERATIONS = 6
 
 
 def _build_deep_research_prompt(query: str) -> str:
-    """Append Deep Research instructions to the user query (stored & shown verbatim)."""
+    """Append Deep Research context and output expectations (LLM plans freely)."""
     today = date.today().isoformat()
     return (
         f"{query}\n\n"
-        f"[Deep Research Instructions — Current date: {today}]\n"
-        "Treat the current date above and retrieved web results as authoritative over your training cutoff.\n"
-        "Follow these required steps in order:\n"
-        "1. Run 2-3 distinct `web_search` queries covering different angles (call them in parallel). For past/current events, search for actual results/winners/highlights, not just schedules.\n"
-        "2. Do NOT write your final report from search snippets alone. You MUST call `read_webpage` on 2-4 promising, distinct URLs returned by `web_search` (skip ad redirects and Wikipedia-only answers when news/match recaps exist).\n"
-        "3. If a page fails to load, try another URL from your search results or rely on remaining pages.\n"
-        "4. Write a thorough, accurate Markdown report with sections: Summary, Key Findings, Caveats / Gaps, and Sources.\n"
-        "5. Use inline citations like [1] and list each cited URL under Sources as `[N] Title — URL`. Never invent facts or URLs not supported by tool outputs."
+        f"[Deep Research — Current date: {today}]\n"
+        "- Treat the current date above and retrieved web results as authoritative over your training cutoff.\n"
+        "- Deliver a concise Markdown report with sections: Summary, Key Findings, Caveats / Gaps, and Sources.\n"
+        "- Cite claims inline as [1] and list each source under Sources as `[N] Title — URL`. Never invent facts or URLs."
     )
 
 

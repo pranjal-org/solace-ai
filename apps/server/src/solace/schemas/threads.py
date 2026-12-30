@@ -8,6 +8,7 @@ from solace.db.models import TITLE_MAX_LENGTH, MessageStatus
 from solace.schemas.mcp import ToolCallResponse
 
 MAX_MESSAGE_CONTENT_LENGTH = 5000
+ChatMode = Literal["chat", "deep_research"]
 
 
 class ThreadCreateRequest(BaseModel):
@@ -84,6 +85,7 @@ class MessageCreateRequest(BaseModel):
     """Request payload for sending a user message in a thread."""
 
     content: str = Field(..., min_length=1, max_length=MAX_MESSAGE_CONTENT_LENGTH)
+    mode: ChatMode = "chat"
 
     @field_validator("content", mode="before")
     @classmethod

@@ -13,6 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { RestoredDraft } from "../hooks/useChatStream";
 import {
   API_BASE_URL,
+  type ChatMode,
   type Message,
   type Thread,
   type ToolApprovalDecision,
@@ -72,7 +73,7 @@ interface ThreadViewProps {
   pendingApprovalsByToolCallId: Record<string, string>;
   submittingApprovalId: string | null;
   restoredDraft: RestoredDraft | null;
-  onSendMessage: (content: string) => Promise<boolean>;
+  onSendMessage: (content: string, mode?: ChatMode) => Promise<boolean>;
   onStopStream: () => Promise<void>;
   onApproveToolCall: (
     toolCallId: string,
@@ -154,10 +155,10 @@ export function ThreadView({
   }, []);
 
   const handleSend = useCallback(
-    (content: string) => {
+    (content: string, mode?: ChatMode) => {
       shouldAutoScrollRef.current = true;
       setShowScrollToBottom(false);
-      return onSendMessage(content);
+      return onSendMessage(content, mode);
     },
     [onSendMessage],
   );

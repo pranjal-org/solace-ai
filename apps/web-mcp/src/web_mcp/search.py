@@ -22,6 +22,14 @@ def _run_ddgs_search(
     return [item for item in raw if isinstance(item, dict)]
 
 
+def _is_usable_url(url: str) -> bool:
+    """Keep only direct http(s) result URLs (drop relative redirects and ads)."""
+    lowered = url.lower()
+    if not lowered.startswith(("http://", "https://")):
+        return False
+    return "bing.com/aclick" not in lowered and "doubleclick.net" not in lowered
+
+
 def format_search_results(
     query: str,
     results: list[dict[str, str]],
@@ -29,11 +37,16 @@ def format_search_results(
     topic: SearchTopic = "general",
 ) -> str:
     """Format raw DuckDuckGo search hits into concise, citable Markdown."""
-    if not results:
+    usable = [
+        item
+        for item in results
+        if _is_usable_url((item.get("href") or item.get("url") or "").strip())
+    ]
+    if not usable:
         return f'No {topic} search results found for: "{query}"'
 
     lines = [f'Search results for: "{query}"', ""]
-    for index, item in enumerate(results, start=1):
+    for index, item in enumerate(usable, start=1):
         title = (item.get("title") or "Untitled").strip()
         url = (item.get("href") or item.get("url") or "").strip()
         snippet = (item.get("body") or item.get("snippet") or "").strip()
@@ -71,9 +84,14 @@ async def search_web(
         raise ValueError(f"Unsupported topic '{topic}'. Expected 'general' or 'news'.")
 
     clamped = max(MIN_RESULTS, min(max_results, MAX_RESULTS))
-    try:
-        results = await asyncio.to_thread(_run_ddgs_search, cleaned, clamped, topic)
-    except Exception as exc:
-        raise RuntimeError(f"DuckDuckGo search failed: {exc}") from exc
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        try:
+            results = await asyncio.to_thread(_run_ddgs_search, cleaned, clamped, topic)
+            return format_search_results(cleaned, results, topic=topic)
+        except Exception as exc:
+            last_exc = exc
+            if attempt == 0:
+                await asyncio.sleep(0.5)
 
-    return format_search_results(cleaned, results, topic=topic)
+    return f'Search failed for "{cleaned}": {last_exc}. Please retry or rephrase the query.'

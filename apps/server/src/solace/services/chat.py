@@ -108,6 +108,9 @@ async def stream_chat_turn(
     max_tool_iterations: int = 4,
     tool_timeout_seconds: int = 30,
     tool_result_max_chars: int = _DEFAULT_TOOL_RESULT_MAX_CHARS,
+    mode: str = "chat",
+    allowed_tool_names: frozenset[str] | None = None,
+    auto_approve_tool_names: frozenset[str] = frozenset(),
 ) -> AsyncGenerator[ChatStreamItem, None]:
     """Orchestrate a streaming assistant turn with optional MCP tool calling.
 
@@ -143,6 +146,10 @@ async def stream_chat_turn(
     active_tools_info = (
         mcp_manager.list_active_tools() if mcp_manager is not None else []
     )
+    if allowed_tool_names is not None:
+        active_tools_info = [
+            t for t in active_tools_info if t.name in allowed_tool_names
+        ]
     tool_info_by_qualified = {t.qualified_name: t for t in active_tools_info}
     tool_definitions = [
         ToolDefinition(
@@ -157,6 +164,7 @@ async def stream_chat_turn(
 
     with logfire.span(
         "chat.turn",
+        mode=mode,
         run_id=str(run_id),
         thread_id=str(thread_id),
         message_id=str(prepared.assistant_message_id),
@@ -282,12 +290,15 @@ async def stream_chat_turn(
                         )
                         continue
 
-                    # Check saved "Always allow" rule in a short-lived DB session.
+                    # Check per-turn auto-approve list or saved "Always allow" rule.
                     async with session_factory() as session:
-                        auto_allowed = await mcp_repo.has_approval_rule(
-                            session,
-                            info.mcp_server_id,
-                            info.name,
+                        auto_allowed = (
+                            info.name in auto_approve_tool_names
+                            or await mcp_repo.has_approval_rule(
+                                session,
+                                info.mcp_server_id,
+                                info.name,
+                            )
                         )
                         tc_row = await mcp_repo.create_tool_call(
                             session,

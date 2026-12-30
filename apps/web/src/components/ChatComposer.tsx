@@ -1,7 +1,7 @@
-import { AlertCircle, ArrowUp, Square, X } from "lucide-react";
+import { AlertCircle, ArrowUp, Compass, Square, X } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import type { RestoredDraft } from "../hooks/useChatStream";
-import { MESSAGE_CONTENT_MAX_LENGTH } from "../lib/api";
+import { type ChatMode, MESSAGE_CONTENT_MAX_LENGTH } from "../lib/api";
 
 const MAX_TEXTAREA_HEIGHT_PX = 200;
 const CHAR_COUNTER_THRESHOLD = 4000;
@@ -13,7 +13,7 @@ interface ChatComposerProps {
   placeholder?: string;
   error: string | null;
   restoredDraft: RestoredDraft | null;
-  onSend: (content: string) => Promise<boolean>;
+  onSend: (content: string, mode?: ChatMode) => Promise<boolean>;
   onStop: () => Promise<void>;
   onDismissError: () => void;
   onClearRestoredDraft: () => void;
@@ -36,6 +36,7 @@ export function ChatComposer({
   onClearRestoredDraft,
 }: ChatComposerProps) {
   const [draft, setDraft] = useState("");
+  const [deepResearch, setDeepResearch] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Restore user text when a pre-stream error rolls back an optimistic send.
@@ -68,8 +69,10 @@ export function ChatComposer({
       return;
     }
     const content = draft;
+    const mode: ChatMode = deepResearch ? "deep_research" : "chat";
     setDraft("");
-    void onSend(content);
+    setDeepResearch(false);
+    void onSend(content, mode);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -115,25 +118,47 @@ export function ChatComposer({
             value={draft}
             disabled={disabled}
             maxLength={MESSAGE_CONTENT_MAX_LENGTH}
-            placeholder={placeholder}
+            placeholder={
+              deepResearch
+                ? "Ask a question to research across the web..."
+                : placeholder
+            }
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={handleKeyDown}
             aria-label="Message input"
             className="max-h-[200px] min-h-[26px] w-full resize-none bg-transparent text-[14.5px] leading-[1.55] text-[#17181C] placeholder:text-[#848B9C] focus:outline-none disabled:opacity-50"
           />
 
-          <div className="mt-2.5 flex items-center justify-end gap-2">
-            {draft.length >= CHAR_COUNTER_THRESHOLD && (
-              <span
-                className={`mr-auto font-mono text-[11px] ${
-                  draft.length >= MESSAGE_CONTENT_MAX_LENGTH
-                    ? "text-[#945200]"
-                    : "text-[#848B9C]"
+          <div className="mt-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={disabled || isStreaming}
+                aria-pressed={deepResearch}
+                onClick={() => setDeepResearch((prev) => !prev)}
+                title="Plan queries, search & read web pages, and write a cited report"
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                  deepResearch
+                    ? "bg-[#E8F1FF] text-[#0066D6] ring-1 ring-[#007AFF]/35"
+                    : "bg-white/70 text-[#5A6070] ring-1 ring-black/[0.06] hover:bg-white hover:text-[#17181C]"
                 }`}
               >
-                {draft.length}/{MESSAGE_CONTENT_MAX_LENGTH}
-              </span>
-            )}
+                <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Deep Research</span>
+              </button>
+
+              {draft.length >= CHAR_COUNTER_THRESHOLD && (
+                <span
+                  className={`font-mono text-[11px] ${
+                    draft.length >= MESSAGE_CONTENT_MAX_LENGTH
+                      ? "text-[#945200]"
+                      : "text-[#848B9C]"
+                  }`}
+                >
+                  {draft.length}/{MESSAGE_CONTENT_MAX_LENGTH}
+                </span>
+              )}
+            </div>
 
             {isStreaming ? (
               <button

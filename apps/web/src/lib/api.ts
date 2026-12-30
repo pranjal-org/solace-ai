@@ -218,6 +218,9 @@ export interface ThreadUsageResponse {
   unpriced_messages: number;
 }
 
+/** Supported chat execution modes sent to `POST /api/threads/{id}/messages`. */
+export type ChatMode = "chat" | "deep_research";
+
 /** Normalized SSE event emitted by `POST /api/threads/{threadId}/messages`. */
 export type StreamEvent =
   | {
@@ -483,11 +486,16 @@ export async function streamThreadMessage(
   threadId: string,
   content: string,
   options: {
+    mode?: ChatMode;
     signal?: AbortSignal;
     onEvent: (event: StreamEvent) => void;
   },
 ): Promise<void> {
   const path = `/api/threads/${threadId}/messages`;
+  const payload =
+    options.mode === "deep_research"
+      ? { content, mode: "deep_research" }
+      : { content };
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: "POST",
     signal: options.signal,
@@ -495,7 +503,7 @@ export async function streamThreadMessage(
       "Content-Type": "application/json",
       Accept: "text/event-stream",
     },
-    body: JSON.stringify({ content }),
+    body: JSON.stringify(payload),
   });
 
   if (!response.ok) {

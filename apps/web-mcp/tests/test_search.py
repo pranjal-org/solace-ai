@@ -64,5 +64,6 @@ async def test_search_web_validation_and_error_wrapping() -> None:
         await search.search_web("test", topic="videos")  # type: ignore[arg-type]
 
     with patch.object(search, "_run_ddgs_search", side_effect=OSError("rate limited")):
-        with pytest.raises(RuntimeError, match="rate limited"):
-            await search.search_web("test")
+        err_msg = await search.search_web("test")
+        assert "Search failed" in err_msg
+        assert "rate limited" in err_msg

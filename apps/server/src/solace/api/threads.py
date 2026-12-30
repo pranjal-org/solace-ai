@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import AsyncGenerator
+from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
@@ -26,6 +27,25 @@ from solace.services.mcp_manager import McpManager, get_mcp_manager
 from solace.services.runs import RunRegistry, get_run_registry
 
 router = APIRouter(prefix="/api/threads", tags=["threads"])
+
+DEEP_RESEARCH_TOOLS = frozenset({"web_search", "read_webpage"})
+DEEP_RESEARCH_MAX_ITERATIONS = 6
+
+
+def _build_deep_research_prompt(query: str) -> str:
+    """Append Deep Research instructions to the user query (stored & shown verbatim)."""
+    today = date.today().isoformat()
+    return (
+        f"{query}\n\n"
+        f"[Deep Research Instructions — Current date: {today}]\n"
+        "Treat the current date above and retrieved web results as authoritative over your training cutoff.\n"
+        "Follow these required steps in order:\n"
+        "1. Run 2-3 distinct `web_search` queries covering different angles (call them in parallel). For past/current events, search for actual results/winners/highlights, not just schedules.\n"
+        "2. Do NOT write your final report from search snippets alone. You MUST call `read_webpage` on 2-4 promising, distinct URLs returned by `web_search` (skip ad redirects and Wikipedia-only answers when news/match recaps exist).\n"
+        "3. If a page fails to load, try another URL from your search results or rely on remaining pages.\n"
+        "4. Write a thorough, accurate Markdown report with sections: Summary, Key Findings, Caveats / Gaps, and Sources.\n"
+        "5. Use inline citations like [1] and list each cited URL under Sources as `[N] Title — URL`. Never invent facts or URLs not supported by tool outputs."
+    )
 
 
 def get_llm_provider(http_request: Request) -> LLMProvider:
@@ -224,11 +244,29 @@ async def stream_thread_message(
     """
     cfg: Settings = getattr(http_request.app.state, "settings", None) or get_settings()
 
+    is_deep_research = request.mode == "deep_research"
+    if is_deep_research:
+        available = {tool.name for tool in mcp_manager.list_active_tools()}
+        if not DEEP_RESEARCH_TOOLS.issubset(available):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Deep Research requires the Web Search MCP server to be "
+                    "connected (Tools & MCP)."
+                ),
+            )
+
+    prompt_content = (
+        _build_deep_research_prompt(request.content)
+        if is_deep_research
+        else request.content
+    )
+
     async with session_factory() as setup_session:
         prepared = await threads_repo.prepare_message_turn(
             setup_session,
             thread_id,
-            content=request.content,
+            content=prompt_content,
             model=provider.model,
         )
 
@@ -248,8 +286,17 @@ async def stream_thread_message(
             sanitize_errors=cfg.runtime_mode == "hosted",
             mcp_manager=mcp_manager,
             approval_registry=approval_registry,
-            max_tool_iterations=cfg.mcp_max_tool_iterations,
+            max_tool_iterations=(
+                DEEP_RESEARCH_MAX_ITERATIONS
+                if is_deep_research
+                else cfg.mcp_max_tool_iterations
+            ),
             tool_timeout_seconds=cfg.mcp_tool_timeout_seconds,
+            mode=request.mode,
+            allowed_tool_names=DEEP_RESEARCH_TOOLS if is_deep_research else None,
+            auto_approve_tool_names=(
+                DEEP_RESEARCH_TOOLS if is_deep_research else frozenset()
+            ),
         ):
             yield format_sse_event(item.event, item.data)
 

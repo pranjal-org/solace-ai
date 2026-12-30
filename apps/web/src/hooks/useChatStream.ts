@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  type ChatMode,
   type Message,
   type Thread,
   type ToolApprovalDecision,
@@ -44,7 +45,7 @@ export interface UseChatStreamResult {
   pendingApprovalsByToolCallId: Record<string, string>;
   submittingApprovalId: string | null;
   restoredDraft: RestoredDraft | null;
-  sendMessage: (content: string) => Promise<boolean>;
+  sendMessage: (content: string, mode?: ChatMode) => Promise<boolean>;
   stopStream: () => Promise<void>;
   approveToolCall: (
     toolCallId: string,
@@ -231,7 +232,7 @@ export function useChatStream({
   );
 
   const sendMessage = useCallback(
-    async (rawContent: string): Promise<boolean> => {
+    async (rawContent: string, mode: ChatMode = "chat"): Promise<boolean> => {
       const content = rawContent.trim();
       if (!content || !connected || abortControllerRef.current) {
         return false;
@@ -311,6 +312,7 @@ export function useChatStream({
 
       try {
         await streamThreadMessage(targetThreadId, content, {
+          mode,
           signal: controller.signal,
           onEvent: (event) => {
             if (controller.signal.aborted) {

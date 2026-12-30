@@ -12,7 +12,7 @@ interface ThreadListItemProps {
 
 /**
  * Single sidebar thread row with crisp white active card + blue accent bar,
- * inline rename (`<= 50` chars), and two-step inline delete confirmation.
+ * inline rename (`<= 50` chars), and one-click delete.
  */
 export function ThreadListItem({
   thread,
@@ -21,9 +21,7 @@ export function ThreadListItem({
   onRename,
   onDelete,
 }: ThreadListItemProps) {
-  const [mode, setMode] = useState<"idle" | "editing" | "confirming-delete">(
-    "idle",
-  );
+  const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState(thread.title);
   const [submitting, setSubmitting] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -33,11 +31,11 @@ export function ThreadListItem({
   }, [thread.title]);
 
   useEffect(() => {
-    if (mode === "editing") {
+    if (editing) {
       inputRef.current?.focus();
       inputRef.current?.select();
     }
-  }, [mode]);
+  }, [editing]);
 
   const trimmedDraft = draftTitle.trim();
   const isDraftValid =
@@ -49,30 +47,27 @@ export function ThreadListItem({
       return;
     }
     if (trimmedDraft === thread.title) {
-      setMode("idle");
+      setEditing(false);
       return;
     }
     setSubmitting(true);
     const saved = await onRename(thread.id, trimmedDraft);
     setSubmitting(false);
     if (saved) {
-      setMode("idle");
+      setEditing(false);
     }
   }
 
-  async function handleConfirmDelete() {
+  async function handleDelete() {
     if (submitting) {
       return;
     }
     setSubmitting(true);
-    const deleted = await onDelete(thread.id);
+    await onDelete(thread.id);
     setSubmitting(false);
-    if (!deleted) {
-      setMode("idle");
-    }
   }
 
-  if (mode === "editing") {
+  if (editing) {
     return (
       <form
         onSubmit={(event) => void handleSaveRename(event)}
@@ -90,13 +85,13 @@ export function ThreadListItem({
             if (event.key === "Escape") {
               event.preventDefault();
               setDraftTitle(thread.title);
-              setMode("idle");
+              setEditing(false);
             }
           }}
           onBlur={() => {
             if (!submitting) {
               setDraftTitle(thread.title);
-              setMode("idle");
+              setEditing(false);
             }
           }}
           className="min-w-0 flex-1 bg-transparent text-[13px] text-[#17181C] focus:outline-none"
@@ -116,7 +111,7 @@ export function ThreadListItem({
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             setDraftTitle(thread.title);
-            setMode("idle");
+            setEditing(false);
           }}
           aria-label="Cancel rename"
           className="rounded-md p-1 text-[#5A6070] hover:bg-black/[0.05]"
@@ -124,32 +119,6 @@ export function ThreadListItem({
           <X className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </form>
-    );
-  }
-
-  if (mode === "confirming-delete") {
-    return (
-      <div className="flex items-center justify-between gap-2 rounded-[11px] bg-[#FFECEB] px-2.5 py-1.5 text-xs ring-1 ring-[#FF3B30]/20">
-        <span className="truncate font-medium text-[#BF261E]">Delete chat?</span>
-        <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={() => void handleConfirmDelete()}
-            className="rounded-md bg-[#FF3B30] px-2 py-0.5 font-medium text-white transition hover:bg-[#E02E24] disabled:opacity-60"
-          >
-            Delete
-          </button>
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={() => setMode("idle")}
-            className="rounded-md px-1.5 py-0.5 text-[#5A6070] transition hover:bg-white/80"
-          >
-            Cancel
-          </button>
-        </div>
-      </div>
     );
   }
 
@@ -190,7 +159,7 @@ export function ThreadListItem({
           type="button"
           onClick={() => {
             setDraftTitle(thread.title);
-            setMode("editing");
+            setEditing(true);
           }}
           aria-label={`Rename ${thread.title}`}
           title="Rename"
@@ -200,10 +169,11 @@ export function ThreadListItem({
         </button>
         <button
           type="button"
-          onClick={() => setMode("confirming-delete")}
+          disabled={submitting}
+          onClick={() => void handleDelete()}
           aria-label={`Delete ${thread.title}`}
           title="Delete"
-          className="rounded-md p-1 text-[#5A6070] transition hover:bg-[#FFECEB] hover:text-[#BF261E]"
+          className="rounded-md p-1 text-[#5A6070] transition hover:bg-[#FFECEB] hover:text-[#BF261E] disabled:opacity-50"
         >
           <Trash2 className="h-3 w-3" aria-hidden="true" />
         </button>

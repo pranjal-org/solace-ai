@@ -40,7 +40,7 @@ def _build_deep_research_prompt(query: str) -> str:
         f"[Deep Research — Current date: {today}]\n"
         "- Treat the current date above and retrieved web results as authoritative over your training cutoff.\n"
         "- Deliver a concise Markdown report with sections: Summary, Key Findings, Caveats / Gaps, and Sources.\n"
-        "- Cite claims inline as [1] and list each source under Sources as `[N] Title — URL`. Never invent facts or URLs."
+        "- Cite claims inline as [1] and list each source on its own bullet line under Sources as `- [N] Title — URL`. Never invent facts or URLs."
     )
 
 

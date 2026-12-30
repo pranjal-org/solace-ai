@@ -8,6 +8,20 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ToolCall } from "../lib/api";
+import { MarkdownContent } from "./MarkdownContent";
+
+function isJsonText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+    return false;
+  }
+  try {
+    JSON.parse(trimmed);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 interface ToolCallCardProps {
   toolCall: ToolCall;
@@ -146,9 +160,15 @@ export function ToolCallCard({ toolCall }: ToolCallCardProps) {
               <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.05em] text-[#848B9C]">
                 Result
               </div>
-              <pre className="max-h-56 overflow-auto rounded-xl bg-white p-2.5 font-mono text-[11.5px] leading-relaxed text-[#17181C] ring-1 ring-black/[0.06] whitespace-pre-wrap break-words">
-                {toolCall.result}
-              </pre>
+              {isJsonText(toolCall.result) ? (
+                <pre className="max-h-56 overflow-auto rounded-xl bg-white p-2.5 font-mono text-[11.5px] leading-relaxed text-[#17181C] ring-1 ring-black/[0.06] whitespace-pre-wrap break-words">
+                  {toolCall.result}
+                </pre>
+              ) : (
+                <div className="max-h-64 overflow-auto rounded-xl bg-white p-3 ring-1 ring-black/[0.06]">
+                  <MarkdownContent content={toolCall.result} compact />
+                </div>
+              )}
             </div>
           )}
 

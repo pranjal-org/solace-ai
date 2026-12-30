@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronRight, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { MarkdownContent } from "./MarkdownContent";
 
 interface ThinkingBlockProps {
   thinking: string;
@@ -55,8 +56,8 @@ export function ThinkingBlock({
       </button>
 
       {expanded && (
-        <div className="mt-2 ml-2 border-l-2 border-black/[0.08] py-1 pl-3.5 text-[13px] leading-[1.6] text-[#6E6E73] whitespace-pre-wrap break-words">
-          {thinking}
+        <div className="mt-2 ml-2 border-l-2 border-black/[0.08] py-1 pl-3.5 text-[#6E6E73]">
+          <MarkdownContent content={thinking} compact />
         </div>
       )}
     </div>

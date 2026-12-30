@@ -127,8 +127,20 @@ const MARKDOWN_COMPONENTS: Components = {
   ),
 };
 
+function normalizeCitationLines(markdown: string): string {
+  // Outside fenced code blocks, turn bare `[1] Title — URL` lines into list items
+  // so CommonMark doesn't collapse multiple sources onto a single line.
+  const parts = markdown.split(/(```[\s\S]*?```)/g);
+  return parts
+    .map((part, idx) =>
+      idx % 2 === 1 ? part : part.replace(/^(\[\d+\]\s+.+)$/gm, "- $1"),
+    )
+    .join("");
+}
+
 interface MarkdownContentProps {
   content: string;
+  compact?: boolean;
 }
 
 /**
@@ -139,16 +151,24 @@ interface MarkdownContentProps {
  */
 export const MarkdownContent = memo(function MarkdownContent({
   content,
+  compact = false,
 }: MarkdownContentProps) {
+  const normalized = normalizeCitationLines(content);
   return (
-    <div className="text-[15px] text-[#1D1D1F] break-words">
+    <div
+      className={
+        compact
+          ? "text-[12.5px] leading-[1.55] text-[#1D1D1F] break-words"
+          : "text-[15px] text-[#1D1D1F] break-words"
+      }
+    >
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeHighlight]}
         urlTransform={sanitizeUrl}
         components={MARKDOWN_COMPONENTS}
       >
-        {content}
+        {normalized}
       </ReactMarkdown>
     </div>
   );

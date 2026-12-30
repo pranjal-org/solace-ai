@@ -399,3 +399,76 @@ def test_deep_research_routes_to_openrouter_and_free_pricing_is_zero() -> None:
 
     assert estimate_cost_usd("z-ai/glm-5.3:free", input_tokens=1000, output_tokens=500) == 0.0
 
+
+async def test_deep_research_sends_budget_notes_and_forces_final_synthesis(
+    test_engine: AsyncEngine,
+    db_session: AsyncSession,
+) -> None:
+    session_factory = async_sessionmaker(
+        bind=test_engine, class_=AsyncSession, expire_on_commit=False
+    )
+    thread, prepared, _prompt, tools = await _make_research_fixture(db_session)
+    approvals = ApprovalRegistry()
+    mcp_manager = _StubMcpManager(tools)
+
+    provider = _StubProvider(
+        [
+            # Plan call
+            [TextDeltaEvent(text="**Plan:**\n1. Search and read")],
+            # Round 1: web_search
+            [
+                ToolCallEvent(
+                    call=ToolCallRequest(
+                        call_id="c1",
+                        name="mcp__web__web_search",
+                        arguments={"query": "fastapi"},
+                    )
+                )
+            ],
+            # Round 2 (hits cap=2): read_webpage
+            [
+                ToolCallEvent(
+                    call=ToolCallRequest(
+                        call_id="c2",
+                        name="mcp__web__read_webpage",
+                        arguments={"url": "https://example.com"},
+                    )
+                )
+            ],
+            # Forced final synthesis call (tools=None)
+            [TextDeltaEvent(text="## Summary\nFinal synthesized report.")],
+        ]
+    )
+
+    items = []
+    async for item in stream_chat_turn(
+        thread_id=thread.id,
+        prepared=prepared,
+        provider=provider,
+        run_registry=RunRegistry(),
+        session_factory=session_factory,
+        mcp_manager=mcp_manager,  # type: ignore[arg-type]
+        approval_registry=approvals,
+        max_tool_iterations=2,
+        mode="deep_research",
+        allowed_tool_names=DEEP_RESEARCH_TOOLS,
+        auto_approve_tool_names=DEEP_RESEARCH_TOOLS,
+    ):
+        items.append(item)
+        if item.event == "research_plan_approval":
+            approvals.resolve(uuid.UUID(item.data["approval_id"]), "allow_once")
+
+    # Upfront budget stated in post-approval prompt.
+    assert "at most 2 tool-calling rounds total" in provider.seen_histories[1][-1].content
+    # Live budget counter attached after round 1.
+    assert "1/2 rounds used, 1 remaining" in provider.seen_histories[2][-1].content
+    assert "Wrap up tool calls" in provider.seen_histories[2][-1].content
+    # Forced synthesis call ran with tools=None and produced final report.
+    assert provider.seen_tool_names[3] == []
+    assert "Tool round budget reached (2/2)" in provider.seen_histories[3][-1].content
+
+    messages = await threads_repo.list_thread_messages(db_session, thread.id)
+    assert messages is not None
+    assert messages.items[1].content == "## Summary\nFinal synthesized report."
+    assert "Stopped after reaching maximum" not in messages.items[1].content
+

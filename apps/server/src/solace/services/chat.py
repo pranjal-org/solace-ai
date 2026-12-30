@@ -147,6 +147,8 @@ async def stream_chat_turn(
     iterations = 0
     tool_calls_count = 0
     tool_errors_count = 0
+    pages_read_count = 0
+    max_rounds = max(1, max_tool_iterations)
 
     # Snapshot active MCP tool definitions once for the turn.
     active_tools_info = (
@@ -309,12 +311,15 @@ async def stream_chat_turn(
                                 role="user",
                                 content=(
                                     "Approved. Execute your research plan thoroughly using the web tools:\n"
+                                    f"Budget: you have at most {max_rounds} tool-calling rounds total.\n"
                                     f"1. Run 2-3 distinct `{search_tool_name}` queries covering different angles of the topic.\n"
                                     f"2. Call `{read_tool_name}` on 3-4 distinct URLs from DIFFERENT domains/source types "
-                                    "(e.g., official/primary source, news recap, stats or expert analysis). "
-                                    "Do NOT stop after reading just 1 page — if a URL fails to load, pick another.\n"
-                                    "3. Once you have read multiple sources, deliver a detailed, well-grounded Markdown report "
-                                    "with sections: Summary, Key Findings, Caveats / Gaps, and Sources.\n"
+                                    "(e.g., official/primary source, news recap, stats or expert analysis; each page returns "
+                                    "up to 40,000 characters). Do NOT stop after reading just 1 page — if a URL fails to "
+                                    "load, pick another.\n"
+                                    "3. Once you have read multiple sources (or before your round budget runs out), deliver "
+                                    "a detailed, well-grounded Markdown report with sections: Summary, Key Findings, "
+                                    "Caveats / Gaps, and Sources.\n"
                                     "4. Cite claims inline as [1] and list each source on its own bullet line under Sources "
                                     "as `- [N] Title — URL`. Never invent facts or URLs."
                                 ),
@@ -322,7 +327,7 @@ async def stream_chat_turn(
                         )
 
             # 2. Bounded agentic tool-calling loop.
-            for iteration in range(0 if skip_tool_loop else max(1, max_tool_iterations)):
+            for iteration in range(0 if skip_tool_loop else max_rounds):
                 iterations += 1
                 iteration_tool_calls: list[ToolCallRequest] = []
                 iteration_text_parts: list[str] = []
@@ -579,6 +584,11 @@ async def stream_chat_turn(
                             )
                             if exec_result.is_error:
                                 tool_errors_count += 1
+                            elif (
+                                info.name == "read_webpage"
+                                and not exec_result.text.startswith("Could not read webpage")
+                            ):
+                                pages_read_count += 1
                             err_text = (
                                 truncated_text if exec_result.is_error else None
                             )
@@ -665,16 +675,69 @@ async def stream_chat_turn(
                         tool_calls=tuple(iteration_tool_calls),
                     )
                 )
+                rounds_used = iteration + 1
+                rounds_remaining = max_rounds - rounds_used
+                budget_note = ""
+                if mode == "deep_research" and rounds_remaining > 0:
+                    wrap_up = (
+                        " Wrap up tool calls and write the final report now."
+                        if rounds_remaining <= 2
+                        else " Stop researching and write the final report before reaching 0."
+                    )
+                    budget_note = (
+                        f"[Research budget: {rounds_used}/{max_rounds} rounds used, "
+                        f"{rounds_remaining} remaining; {pages_read_count} webpage(s) read.{wrap_up}]"
+                    )
                 history.append(
                     ChatTurn(
                         role="user",
+                        content=budget_note,
                         tool_results=tuple(tool_results),
                     )
                 )
 
                 # Cap consecutive tool rounds cleanly per configuration.
-                if iteration + 1 >= max(1, max_tool_iterations):
+                if rounds_used >= max_rounds:
                     stop_reason = "max_iterations"
+                    if mode == "deep_research":
+                        history.append(
+                            ChatTurn(
+                                role="user",
+                                content=(
+                                    f"Tool round budget reached ({rounds_used}/{max_rounds}). "
+                                    "Do not call any more tools. Write the final Markdown report now "
+                                    "using only the sources gathered above, with sections: Summary, "
+                                    "Key Findings, Caveats / Gaps, and Sources (`- [N] Title — URL`)."
+                                ),
+                            )
+                        )
+                        iterations += 1
+                        async for event in provider.stream_chat(
+                            history,
+                            cancel_event,
+                            tools=None,
+                        ):
+                            if isinstance(event, ThinkingDeltaEvent):
+                                thinking_parts.append(event.text)
+                                yield ChatStreamItem(
+                                    event="thinking_delta", data={"delta": event.text}
+                                )
+                            elif isinstance(event, TextDeltaEvent):
+                                text_parts.append(event.text)
+                                yield ChatStreamItem(
+                                    event="text_delta", data={"delta": event.text}
+                                )
+                            elif isinstance(event, UsageEvent):
+                                saw_usage = True
+                                total_input_tokens += event.usage.input_tokens
+                                total_output_tokens += event.usage.output_tokens
+                                total_thinking_tokens += event.usage.thinking_tokens
+                            if cancel_event.is_set():
+                                final_status = "cancelled"
+                                stop_reason = "cancelled"
+                                break
+                        break
+
                     cap_note = (
                         f"\n\n[Stopped after reaching maximum tool call iterations "
                         f"({max_tool_iterations}).]"

@@ -10,7 +10,7 @@ from solace.api.sse import format_sse_event
 from solace.config import Settings, get_settings
 from solace.db.session import get_db_session, get_db_session_factory
 from solace.providers.base import LLMProvider
-from solace.providers.gemini import GeminiProvider
+from solace.providers.openai_compat import OpenAICompatibleProvider
 from solace.repositories import threads as threads_repo
 from solace.schemas.threads import (
     MessageCreateRequest,
@@ -42,31 +42,45 @@ def _build_deep_research_prompt(query: str) -> str:
     )
 
 
-def get_llm_provider(http_request: Request) -> LLMProvider:
-    """Resolve the active LLM provider for streaming requests.
+GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
-    Uses ``app.state.settings`` when present so ``create_app(settings)`` test
-    instances honor their overridden settings.
 
-    Args:
-        http_request: Incoming FastAPI request object.
+def get_llm_provider(
+    request: MessageCreateRequest,
+    http_request: Request,
+) -> LLMProvider:
+    """Resolve the active LLM provider for a streaming chat request.
 
-    Returns:
-        Configured ``LLMProvider`` instance.
+    Routes Deep Research requests to OpenRouter when ``OPENROUTER_API_KEY`` is
+    configured; otherwise uses Google AI Studio's OpenAI-compatible endpoint
+    with ``GEMINI_API_KEY``.
 
     Raises:
-        HTTPException: 503 if ``GEMINI_API_KEY`` is not configured.
+        HTTPException: 503 if no usable API key is configured for the mode.
     """
     cfg: Settings = getattr(http_request.app.state, "settings", None) or get_settings()
+    if request.mode == "deep_research" and cfg.openrouter_api_key:
+        return OpenAICompatibleProvider(
+            api_key=cfg.openrouter_api_key,
+            model=cfg.openrouter_model,
+            base_url=OPENROUTER_BASE_URL,
+            provider_name="openrouter",
+        )
     if not cfg.gemini_api_key:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="GEMINI_API_KEY is not configured on the server",
         )
-    return GeminiProvider(
+    thinking_config: dict[str, object] = {"include_thoughts": True}
+    if cfg.gemini_thinking_level is not None:
+        thinking_config["thinking_level"] = cfg.gemini_thinking_level
+    return OpenAICompatibleProvider(
         api_key=cfg.gemini_api_key,
         model=cfg.gemini_model,
-        thinking_level=cfg.gemini_thinking_level,
+        base_url=GEMINI_OPENAI_BASE_URL,
+        provider_name="gemini",
+        extra_body={"google": {"thinking_config": thinking_config}},
     )
 
 

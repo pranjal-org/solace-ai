@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.1-flash-lite"
     gemini_thinking_level: ThinkingLevel | None = None
 
+    openrouter_api_key: str | None = None
+    openrouter_model: str = "z-ai/glm-5.3:free"
+
     logfire_token: str | None = None
 
     enable_local_mcp_stdio: bool | None = None

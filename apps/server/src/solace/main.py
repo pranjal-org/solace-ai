@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import os
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -16,7 +15,7 @@ from solace.api.mcp import router as mcp_router
 from solace.api.runs import router as runs_router
 from solace.api.threads import router as threads_router
 from solace.config import RuntimeMode, Settings, get_settings
-from solace.db.session import dispose_engine, get_engine, get_session_factory
+from solace.db.session import dispose_engine, get_session_factory
 from solace.repositories import mcp as mcp_repo
 from solace.services.approvals import ApprovalRegistry
 from solace.services.mcp_manager import (
@@ -37,11 +36,6 @@ def _configure_logfire(cfg: Settings) -> None:
     global _logfire_configured
     if _logfire_configured:
         return
-    if cfg.logfire_token:
-        os.environ.setdefault(
-            "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT",
-            "SPAN_ONLY",
-        )
     logfire.configure(
         token=cfg.logfire_token,
         service_name="solace-ai",
@@ -49,7 +43,6 @@ def _configure_logfire(cfg: Settings) -> None:
         send_to_logfire=False if "pytest" in sys.modules else "if-token-present",
         console=False,
     )
-    logfire.instrument_google_genai()
     _logfire_configured = True
 
 
@@ -129,7 +122,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     Auto-connects enabled MCP servers in the background on startup, then
     closes active MCP sessions and disposes the SQLAlchemy engine on shutdown.
     """
-    logfire.instrument_sqlalchemy(engine=get_engine())
     cfg: Settings = getattr(app.state, "settings", None) or get_settings()
     mcp_manager: McpManager | None = getattr(app.state, "mcp_manager", None)
 

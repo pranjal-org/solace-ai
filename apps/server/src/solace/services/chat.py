@@ -300,14 +300,17 @@ async def stream_chat_turn(
                             event="thinking_delta",
                             data={"delta": saved_plan},
                         )
+                        qualified_by_name = {t.name: t.qualified_name for t in active_tools_info}
+                        search_tool_name = qualified_by_name.get("web_search", "web_search")
+                        read_tool_name = qualified_by_name.get("read_webpage", "read_webpage")
                         history.append(ChatTurn(role="assistant", content=plan_text))
                         history.append(
                             ChatTurn(
                                 role="user",
                                 content=(
                                     "Approved. Execute your research plan thoroughly using the web tools:\n"
-                                    "1. Run 2-3 distinct `web_search` queries covering different angles of the topic.\n"
-                                    "2. Call `read_webpage` on 3-4 distinct URLs from DIFFERENT domains/source types "
+                                    f"1. Run 2-3 distinct `{search_tool_name}` queries covering different angles of the topic.\n"
+                                    f"2. Call `{read_tool_name}` on 3-4 distinct URLs from DIFFERENT domains/source types "
                                     "(e.g., official/primary source, news recap, stats or expert analysis). "
                                     "Do NOT stop after reading just 1 page — if a URL fails to load, pick another.\n"
                                     "3. Once you have read multiple sources, deliver a detailed, well-grounded Markdown report "

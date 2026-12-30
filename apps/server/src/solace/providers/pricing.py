@@ -35,8 +35,12 @@ def estimate_cost_usd(
             at the output token rate).
 
     Returns:
-        Estimated cost in USD, or ``None`` if no pricing entry exists for ``model``.
+        Estimated cost in USD, ``0.0`` for ``:free`` models, or ``None`` if no
+        pricing entry exists for ``model``.
     """
+    if model.endswith(":free"):
+        return 0.0
+
     pricing = MODEL_PRICING.get(model)
     if pricing is None:
         return None

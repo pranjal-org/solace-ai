@@ -399,7 +399,7 @@ async def test_tool_loop_allow_once_executes_real_mcp_and_sums_usage(
                         call_id="c1",
                         name="mcp__echo_test__echo",
                         arguments={"text": "ping"},
-                        thought_signature=b"sig-1",
+                        thought_signature="sig-1",
                     )
                 ),
                 UsageEvent(usage=UsageStats(input_tokens=50, output_tokens=10)),
@@ -462,7 +462,7 @@ async def test_tool_loop_allow_once_executes_real_mcp_and_sums_usage(
 
             # Second provider call received model function_call + tool_result turns.
             second_history = provider.seen_histories[1]
-            assert second_history[-2].tool_calls[0].thought_signature == b"sig-1"
+            assert second_history[-2].tool_calls[0].thought_signature == "sig-1"
             assert second_history[-1].tool_results[0].content == "ok:ping"
 
             # GET messages batch-loads persisted tool_calls.

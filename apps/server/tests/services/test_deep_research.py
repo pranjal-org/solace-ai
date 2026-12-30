@@ -338,3 +338,64 @@ async def test_deep_research_returns_409_when_web_tools_missing(
     )
     assert messages is not None
     assert messages.items == []
+
+
+def test_deep_research_routes_to_openrouter_and_free_pricing_is_zero() -> None:
+    from types import SimpleNamespace
+
+    from solace.api.threads import (
+        GEMINI_OPENAI_BASE_URL,
+        OPENROUTER_BASE_URL,
+        get_llm_provider,
+    )
+    from solace.providers.openai_compat import OpenAICompatibleProvider
+    from solace.providers.pricing import estimate_cost_usd
+    from solace.schemas.threads import MessageCreateRequest
+
+    settings = Settings(
+        _env_file=None,
+        gemini_api_key="gem-key",
+        gemini_model="gemini-3.1-flash-lite",
+        openrouter_api_key="or-key",
+        openrouter_model="z-ai/glm-5.3:free",
+    )
+    fake_http_request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=settings)))
+
+    chat_provider = get_llm_provider(
+        MessageCreateRequest(content="Hello", mode="chat"),
+        fake_http_request,  # type: ignore[arg-type]
+    )
+    assert isinstance(chat_provider, OpenAICompatibleProvider)
+    assert chat_provider.name == "gemini"
+    assert chat_provider.model == "gemini-3.1-flash-lite"
+    assert chat_provider._endpoint == f"{GEMINI_OPENAI_BASE_URL.rstrip('/')}/chat/completions"
+
+    research_provider = get_llm_provider(
+        MessageCreateRequest(content="Deep topic", mode="deep_research"),
+        fake_http_request,  # type: ignore[arg-type]
+    )
+    assert isinstance(research_provider, OpenAICompatibleProvider)
+    assert research_provider.name == "openrouter"
+    assert research_provider.model == "z-ai/glm-5.3:free"
+    assert research_provider._endpoint == f"{OPENROUTER_BASE_URL}/chat/completions"
+
+    # OpenRouter-only config (no GEMINI_API_KEY) still allows Deep Research.
+    or_only_settings = Settings(
+        _env_file=None,
+        gemini_api_key=None,
+        openrouter_api_key="or-key",
+        openrouter_model="z-ai/glm-5.3:free",
+    )
+    or_only_request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(settings=or_only_settings))
+    )
+    assert (
+        get_llm_provider(
+            MessageCreateRequest(content="Deep topic", mode="deep_research"),
+            or_only_request,  # type: ignore[arg-type]
+        ).name
+        == "openrouter"
+    )
+
+    assert estimate_cost_usd("z-ai/glm-5.3:free", input_tokens=1000, output_tokens=500) == 0.0
+

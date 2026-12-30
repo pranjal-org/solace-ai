@@ -32,14 +32,14 @@ class ToolCallRequest:
         name: Qualified tool name the model wants to invoke.
         arguments: Parsed JSON arguments matching the tool's input schema.
         thought_signature: Opaque encrypted reasoning state returned by Gemini 3
-            alongside a ``function_call``; must be echoed back unchanged on the
-            next turn so Gemini can continue its reasoning chain.
+            alongside a tool call; must be echoed back unchanged on the next
+            turn so Gemini can continue its reasoning chain.
     """
 
     call_id: str | None
     name: str
     arguments: dict[str, Any]
-    thought_signature: bytes | None = None
+    thought_signature: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

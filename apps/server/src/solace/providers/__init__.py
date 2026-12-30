@@ -8,12 +8,12 @@ from solace.providers.base import (
     UsageEvent,
     UsageStats,
 )
-from solace.providers.gemini import GeminiProvider
+from solace.providers.openai_compat import OpenAICompatibleProvider
 
 __all__ = [
     "ChatTurn",
-    "GeminiProvider",
     "LLMProvider",
+    "OpenAICompatibleProvider",
     "ProviderError",
     "StreamEvent",
     "TextDeltaEvent",

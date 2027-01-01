@@ -15,46 +15,127 @@ An open-source, self-hostable AI chat workspace and **Model Context Protocol (MC
 
 ## Prerequisites
 
-- [uv](https://docs.astral.sh/uv/) (manages Python 3.12+ automatically)
-- [Node.js](https://nodejs.org/) LTS (with `npm`)
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (for local PostgreSQL) — or your own PostgreSQL 17+ instance
+> **Note:** The instructions below are for **macOS**. Setup on other operating systems (Linux, Windows/WSL2) follows a similar pattern using each tool's native package manager or official installer.
 
-## Quickstart
+Install the following tools (commands below use [Homebrew](https://brew.sh/) where available):
 
-1. **Clone the repo and create your `.env` file:**
-   ```bash
-   git clone https://github.com/pranjal-org/solace-ai.git
-   cd solace-ai
-   cp .env.example .env
-   ```
-   Open `.env` and set `GEMINI_API_KEY`. *(Optional: also set `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` for Deep Research and `LOGFIRE_TOKEN` for observability.)*
+- **Git** — to clone the repository:
+  ```bash
+  brew install git
+  ```
+  *(Or install Xcode Command Line Tools with `xcode-select --install`, which also provides `git` and `make`.)*
+  Verify: `git --version`
 
-2. **Install backend, `web-mcp`, and frontend dependencies:**
-   ```bash
-   make setup
-   ```
+- **[uv](https://docs.astral.sh/uv/)** — Python package and environment manager (automatically downloads and manages Python **3.12+** for `apps/server` and `apps/web-mcp`):
+  ```bash
+  brew install uv
+  ```
+  *(Or install without Homebrew: `curl -LsSf https://astral.sh/uv/install.sh | sh`.)*
+  Verify: `uv --version`
 
-3. **Start PostgreSQL, run migrations, and launch all services** *(ensure Docker Desktop is running)*:
-   ```bash
-   make dev
-   ```
-   This starts `postgres:17-alpine` bound to `127.0.0.1:5432` (database `solace`), runs `alembic upgrade head`, and starts:
-   - **Web app:** http://127.0.0.1:5173
-   - **FastAPI API docs (`local` mode only):** http://127.0.0.1:8000/docs
-   - **Web Search & Reader MCP server:** http://127.0.0.1:8100/mcp
+- **[Node.js](https://nodejs.org/) LTS (with `npm`)** — required for the React/Vite frontend (`apps/web`):
+  ```bash
+  brew install node
+  ```
+  *(Or use the [official LTS installer](https://nodejs.org/).)*
+  Verify: `node --version && npm --version`
 
-   *(Using your own PostgreSQL? Set `DATABASE_URL` in `.env`, run `make migrate`, and launch `apps/server`, `apps/web-mcp`, and `apps/web` separately with `uvicorn solace.main:app --reload`, `make web-mcp`, and `make web`.)*
+- **[Docker Desktop](https://www.docker.com/products/docker-desktop/)** *(or your own PostgreSQL 17+ instance)* — runs the local `postgres:17-alpine` database via `docker-compose.yml`:
+  ```bash
+  brew install --cask docker
+  ```
+  Launch **Docker Desktop** from Applications and wait until the engine is running.
+  Verify: `docker --version && docker compose version`
 
-## Enabling Deep Research
+- **`make`** — runs the shortcut targets in [`Makefile`](Makefile) (usually pre-installed via Xcode Command Line Tools):
+  ```bash
+  xcode-select --install
+  ```
+  Verify: `make --version`
 
-`make dev` already starts the bundled **Web Search & Reader MCP server** (`apps/web-mcp`) on `http://127.0.0.1:8100/mcp`. You just need to register it once in the UI:
+## Setup
 
-### 1. Add and connect the `web-mcp` server
+Follow these steps to enable **chat**, **Deep Research**, and *(optionally)* **observability**.
 
-1. Open the web app at http://127.0.0.1:5173.
-2. Click **`Tools & MCP`** at the bottom of the left sidebar.
-3. Under the **`Servers`** tab, click **`Add server`**.
-4. Fill in the form:
+### 1. Clone the repository and create `.env`
+
+```bash
+git clone https://github.com/pranjal-org/solace-ai.git
+cd solace-ai
+cp .env.example .env
+```
+
+### 2. Configure API keys in `.env`
+
+Open the root `.env` file and configure the keys below:
+
+- **Required for chat (Google Gemini):**
+  1. Go to [Google AI Studio](https://aistudio.google.com/apikey) and create an API key.
+  2. Set it in `.env`:
+     ```bash
+     GEMINI_API_KEY=your_gemini_api_key
+     ```
+  This powers normal streaming chat, automatic thread title generation, and serves as the fallback model for Deep Research.
+
+- ***(Optional)* OpenRouter for Deep Research:**
+  Lighter models may skip reading full webpages and rely too heavily on search snippets. To route Deep Research to a stronger model (including free OpenRouter models) while keeping normal chat on Gemini, create a key at [OpenRouter](https://openrouter.ai/keys) and add:
+  ```bash
+  OPENROUTER_API_KEY=your_openrouter_api_key
+  OPENROUTER_MODEL=openrouter/free
+  ```
+  - When `OPENROUTER_API_KEY` is set, toggling **Deep Research** switches the active model badge in the chat composer live to `OPENROUTER_MODEL` (default if unset: `z-ai/glm-5.3:free`).
+  - When `OPENROUTER_API_KEY` is unset, Deep Research uses your configured Gemini model.
+  - Models ending in `:free` are tracked at `$0.00` in the usage readout.
+
+- ***(Optional)* Pydantic Logfire for observability:**
+  To export OpenTelemetry spans automatically, create a project in [Pydantic Logfire](https://logfire.pydantic.dev/), generate a write token, and add:
+  ```bash
+  LOGFIRE_TOKEN=your_logfire_token
+  ```
+  Spans are exported under service name `solace-ai`:
+  - `chat.turn` (mode, provider, model, token counts, cost)
+  - `research.plan_approval` (Deep Research plan approval decision)
+  - `mcp.tool_approval` (tool approval decision)
+  - `mcp.tool_call` (server, tool name, duration, error status)
+
+  *(When `LOGFIRE_TOKEN` is unset or during `pytest`, span export is automatically disabled.)*
+
+> **Note:** Restart the backend after editing `.env` — `uvicorn --reload` only watches Python files.
+
+### 3. Install dependencies
+
+```bash
+make setup
+```
+
+This installs dependencies for `apps/server` (`uv`), `apps/web-mcp` (`uv`), and `apps/web` (`npm`).
+
+### 4. Start PostgreSQL, run migrations, and launch all services
+
+Ensure Docker Desktop (or the Docker daemon) is running, then run:
+
+```bash
+make dev
+```
+
+This starts `postgres:17-alpine` bound to `127.0.0.1:5432` (database `solace`), runs `alembic upgrade head`, and starts:
+- **Web app:** http://127.0.0.1:5173
+- **FastAPI API docs (`local` mode only):** http://127.0.0.1:8000/docs
+- **Web Search & Reader MCP server:** http://127.0.0.1:8100/mcp
+
+*(Using your own PostgreSQL? Set `DATABASE_URL` in `.env`, run `make migrate`, and launch the three services separately with `cd apps/server && uv run uvicorn solace.main:app --reload`, `make web-mcp`, and `make web`.)*
+
+### 5. Start chatting
+
+Open http://127.0.0.1:5173, type a message, and press **Return**. Normal chat works immediately once `GEMINI_API_KEY` is configured.
+
+### 6. Connect `web-mcp` in the UI to enable Deep Research
+
+`make dev` already runs the bundled **Web Search & Reader MCP server** (`apps/web-mcp`) on `http://127.0.0.1:8100/mcp`. Register it once in the UI:
+
+1. Click **`Tools & MCP`** at the bottom of the left sidebar.
+2. Under the **`Servers`** tab, click **`Add server`**.
+3. Fill in the form:
    | Field | Value |
    | :--- | :--- |
    | **Transport** | **`Remote (HTTP)`** |
@@ -62,8 +143,8 @@ An open-source, self-hostable AI chat workspace and **Model Context Protocol (MC
    | **Server URL (Streamable HTTP)** | `http://127.0.0.1:8100/mcp` |
    | **Authentication** | **`None / Headers`** *(no headers needed)* |
    | **Enabled** | Checked |
-5. Click **`Add server`**, then click **`Connect`** on the new server card.
-6. Confirm you see a green status dot and **`2 tools discovered`**. Expand it to verify both tools appear:
+4. Click **`Add server`**, then click **`Connect`** on the new server card.
+5. Confirm you see a green status dot and **`2 tools discovered`**. Expand it to verify both tools appear:
    - `web_search` — DuckDuckGo web/news search (`1–5` results per call)
    - `read_webpage` — fetches a public URL and extracts Markdown (capped at `40,000` characters)
 
@@ -71,20 +152,7 @@ An open-source, self-hostable AI chat workspace and **Model Context Protocol (MC
 
 *(If you run `web-mcp` standalone on another host or port: `uv run --directory apps/web-mcp web-mcp --host 127.0.0.1 --port 8100`.)*
 
-### 2. *(Optional)* Route Deep Research to OpenRouter
-
-Lighter models may skip reading full webpages and rely too heavily on search snippets. To use a stronger model (including free OpenRouter models) for Deep Research while keeping normal chat on Gemini, add these lines to root `.env` and restart the backend:
-
-```bash
-OPENROUTER_API_KEY=your_openrouter_api_key
-OPENROUTER_MODEL=openrouter/free
-```
-
-- When `OPENROUTER_API_KEY` is set, toggling **Deep Research** switches the active model badge in the chat composer live to `OPENROUTER_MODEL` (default if unset: `z-ai/glm-5.3:free`).
-- When `OPENROUTER_API_KEY` is unset, Deep Research uses your configured Gemini model.
-- Models ending in `:free` are tracked at `$0.00` in the usage readout.
-
-### 3. Run a Deep Research query
+### 7. Run a Deep Research query
 
 1. Click the **`Deep Research`** pill button in the chat composer *(it resets back to normal chat automatically after sending)*.
 2. Enter your research question and press **Return** (or click Send).
@@ -125,20 +193,6 @@ All MCP servers are configured in **`Tools & MCP`** (bottom-left sidebar):
 
 ### Managing tool permissions
 During normal chat, every MCP tool call prompts inline with **`Allow once`**, **`Always allow`**, or **`Deny`**. Saved `Always allow` rules can be viewed and removed at any time under **`Tools & MCP` → `Permissions` → `Revoke`**.
-
-## Observability (Optional: Pydantic Logfire)
-
-`solace-ai` exports OpenTelemetry spans automatically when `LOGFIRE_TOKEN` is set in `.env`:
-
-1. Create a project in [Pydantic Logfire](https://logfire.pydantic.dev/) and generate a write token.
-2. Add `LOGFIRE_TOKEN=<your-token>` to root `.env` and restart the backend.
-3. Send a message — custom spans are exported under service name `solace-ai`:
-   - `chat.turn` (mode, provider, model, token counts, cost)
-   - `research.plan_approval` (Deep Research plan approval decision)
-   - `mcp.tool_approval` (tool approval decision)
-   - `mcp.tool_call` (server, tool name, duration, error status)
-
-*(When `LOGFIRE_TOKEN` is unset or during `pytest`, span export is automatically disabled.)*
 
 ## Configuration (`.env`)
 
